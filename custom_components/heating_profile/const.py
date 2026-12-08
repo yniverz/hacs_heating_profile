@@ -61,6 +61,10 @@ CONTROL_STORAGE_VERSION = 1
 
 # Sources
 CONF_ROOM_SENSOR = "room_sensor"
+# Optional second sensor (e.g. the air temperature where the room sensor is a
+# surface estimate): outside the range it also starts heat/cool, and a mode
+# isn't left while it is still outside.
+CONF_AIR_SENSOR = "air_sensor"
 CONF_AC = "ac_entity"
 CONF_POWER_SENSOR = "power_sensor"
 CONF_COMPRESSOR = "compressor_sensor"
@@ -68,6 +72,7 @@ CONF_FAN_SPEED = "fan_speed_sensor"
 CONF_USE_FORECAST = "use_forecast"
 SOURCE_KEYS = (
     CONF_ROOM_SENSOR,
+    CONF_AIR_SENSOR,
     CONF_AC,
     CONF_POWER_SENSOR,
     CONF_COMPRESSOR,

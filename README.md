@@ -245,7 +245,8 @@ data:
 
 | Field | |
 | --- | --- |
-| Room temperature sensor | The control decides only on this sensor. Required. |
+| Room temperature sensor | The control decides on this sensor: when to start, what to hold, when to stop. Required. |
+| Air temperature sensor | Optional second sensor, e.g. the air temperature when the room sensor is a surface or felt temperature. Outside the range it also starts heat/cool, see below. |
 | Air conditioner | Climate entity that gets the commands. Required. |
 | AC power sensor | Shows whether the AC works and how hard (leaving a mode, learning). This or the compressor sensor is required. |
 | Compressor running sensor | Used instead of the power sensor if that isn't set; for the fan mode it is used first. |
@@ -282,8 +283,17 @@ Off by default (0 min).
 
   Cool mode mirrored (maximum − 0.1 °C; cool outside = below the minimum −
   1 °C, then cooling only above maximum + 1.5 °C).
+- **Air temperature sensor (optional):** heat mode also starts when the air
+  (10-min average) is below the minimum, cool mode when it is above the
+  maximum — with the same waiting, gap and lockout as above. If the two
+  sensors disagree (air cold, room near the maximum), the room sensor wins.
+  A mode isn't left (idle exit or early switch) while the air is still
+  outside the range; the target, setpoint and learning still follow the room
+  sensor, and the hard limit is the room sensor's only. The status shows the
+  air in the `air` and `air_outside_range` attributes.
 - **Heat → neutral** when the AC has idled for 60 min (power sensor or
-  compressor), the room is at the target and the mode has lasted 2 h.
+  compressor), the room is at the target and the mode has lasted 2 h (and
+  the air sensor, if set, is back at least at the minimum).
 - **Early switch to neutral:** if it stays really warm outside (above the
   maximum + 2 °C for the next 2 h, or sun ≥ 400 W/m²) and the room is at
   least at the minimum. The room may then drift 0.3 °C below the minimum for

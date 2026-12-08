@@ -21,6 +21,7 @@ from .const import (
     CONF_AC,
     CONF_ACTIVE_FAN_MODE,
     CONF_ACTIVE_POWER,
+    CONF_AIR_SENSOR,
     CONF_AUTO_TUNE,
     CONF_AVERAGE_WINDOW,
     CONF_COMMAND_GRACE,
@@ -291,6 +292,9 @@ class HeatingProfileOptionsFlow(OptionsFlow):
             {
                 vol.Optional(
                     CONF_ROOM_SENSOR, description=suggested(CONF_ROOM_SENSOR)
+                ): _entity(["sensor"], "temperature"),
+                vol.Optional(
+                    CONF_AIR_SENSOR, description=suggested(CONF_AIR_SENSOR)
                 ): _entity(["sensor"], "temperature"),
                 vol.Optional(CONF_AC, description=suggested(CONF_AC)): _entity(
                     ["climate"]

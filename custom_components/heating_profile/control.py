@@ -202,6 +202,9 @@ class Situation:
     # The user just changed the profile: no switch gap and no waiting for
     # free warmth/cooling.
     user_change: bool = False
+    # Second sensor (e.g. the air temperature), averaged; None: not set or
+    # unavailable. Outside the range it also starts a mode, and holds it.
+    air: float | None = None
 
 
 @dataclass
@@ -238,6 +241,13 @@ class Decision:
     warm_hold: bool = False
     cool_hold: bool = False
     held: bool = False  # below/above the normal start point, held back
+    # The air sensor is below the minimum / above the maximum (the drift limit
+    # while drifting after an early exit).
+    air_heat: bool = False
+    air_cool: bool = False
+    # Neutral: in the heat/cool zone only because of the air sensor; heat/cool
+    # mode: started that way.
+    air_zone: bool = False
 
 
 def limits(mode: str, low: float, high: float) -> tuple[float | None, float | None]:
@@ -294,6 +304,17 @@ def decide(s: Situation, settings: dict) -> Decision:
     hard_margin = settings[CONF_HARD_MARGIN]
     hard_cold = low is not None and room <= low - hard_margin
     hard_warm = high is not None and room >= high + hard_margin
+    # The air sensor is outside the range: it starts a mode like the room
+    # sensor's start point, and the mode isn't left while it stays outside.
+    drift_margin = settings[CONF_DRIFT_MARGIN]
+    air_low = low
+    if low is not None and d.drift_side == MODE_HEAT:
+        air_low = low - drift_margin
+    air_high = high
+    if high is not None and d.drift_side == MODE_COOL:
+        air_high = high + drift_margin
+    d.air_heat = air_low is not None and s.air is not None and s.air < air_low
+    d.air_cool = air_high is not None and s.air is not None and s.air > air_high
     gap = settings[CONF_SWITCH_GAP] * 60
     since_mode = s.now - s.mode_since if s.mode_since is not None else None
 
@@ -314,6 +335,7 @@ def decide(s: Situation, settings: dict) -> Decision:
             settings[CONF_EARLY_EXIT]
             and elapsed(gap)
             and room >= low
+            and not d.air_heat
             and _warm_outside(
                 s.exit_forecast,
                 s.period_high,
@@ -337,6 +359,7 @@ def decide(s: Situation, settings: dict) -> Decision:
             and idle_long
             and d.target_heat is not None
             and room >= d.target_heat
+            and not d.air_heat
         ):
             d.mode = MODE_NEUTRAL
         return d
@@ -350,6 +373,7 @@ def decide(s: Situation, settings: dict) -> Decision:
             settings[CONF_EARLY_EXIT]
             and elapsed(gap)
             and room <= high
+            and not d.air_cool
             and _cool_outside(
                 s.exit_forecast, s.period_low, settings[CONF_EXIT_COOL_MARGIN]
             )
@@ -364,6 +388,7 @@ def decide(s: Situation, settings: dict) -> Decision:
             and idle_long
             and d.target_cool is not None
             and room <= d.target_cool
+            and not d.air_cool
         ):
             d.mode = MODE_NEUTRAL
         return d
@@ -374,13 +399,15 @@ def decide(s: Situation, settings: dict) -> Decision:
     drift_ended_heat = s.drift_side == MODE_HEAT and not drift_heat
     drift_ended_cool = s.drift_side == MODE_COOL and not drift_cool
     start = settings[CONF_START_MARGIN]
-    drift_margin = settings[CONF_DRIFT_MARGIN]
     if low is not None:
         d.threshold_heat = low - drift_margin if drift_heat else low + start
     if high is not None:
         d.threshold_cool = high + drift_margin if drift_cool else high - start
-    d.heat_zone = d.threshold_heat is not None and room <= d.threshold_heat
-    d.cool_zone = d.threshold_cool is not None and room >= d.threshold_cool
+    room_heat = d.threshold_heat is not None and room <= d.threshold_heat
+    room_cool = d.threshold_cool is not None and room >= d.threshold_cool
+    # The room sensor wins when the two disagree.
+    d.heat_zone = room_heat or (d.air_heat and not room_cool)
+    d.cool_zone = room_cool or (d.air_cool and not room_heat)
     fc = s.wait_forecast
     d.warm_hold = bool(
         low is not None
@@ -458,6 +485,14 @@ def decide(s: Situation, settings: dict) -> Decision:
             d.cool_forecast, s.trend >= fast, waited, max_wait, drift_ended_cool
         )
 
+    if d.mode == MODE_HEAT:
+        d.air_zone = d.reason != "hard" and not room_heat
+    elif d.mode == MODE_COOL:
+        d.air_zone = d.reason != "hard" and not room_cool
+    else:
+        d.air_zone = (d.heat_zone and not room_heat) or (
+            not d.heat_zone and d.cool_zone and not room_cool
+        )
     d.waiting = d.mode == MODE_NEUTRAL and (d.heat_zone or d.cool_zone)
     if d.waiting:
         d.wait_since = s.wait_since if s.wait_since is not None else s.now

@@ -267,6 +267,54 @@ def test_early_exit_and_drift() -> None:
     assert decide(sit(**cool, exit_forecast=COOLAIR), S).mode == "cool"
 
 
+def test_air_sensor_also_starts_and_holds_a_mode() -> None:
+    """Air outside the range starts a mode like the room's start point (same
+    waiting), and the mode isn't left while the air stays outside."""
+    # Room in range, air below the minimum: heat, marked as started by air.
+    d = decide(sit(room=23.0, air=20.9), S)
+    assert d.mode == "heat" and d.air_zone and d.air_heat
+    assert d.reason == "no_forecast"
+    # Exactly at the limits or inside: nothing.
+    assert decide(sit(room=23.0, air=21.0), S).mode == "neutral"
+    assert decide(sit(room=23.0, air=25.0), S).mode == "neutral"
+    # Above the maximum: cool.
+    d = decide(sit(room=23.0, air=25.1), S)
+    assert d.mode == "cool" and d.air_zone and d.air_cool
+    # The room's own start point: not marked as air.
+    assert not decide(sit(room=21.0, air=20.0), S).air_zone
+    # Same waiting as the room sensor.
+    d = decide(sit(room=23.0, air=20.5, wait_forecast=SUN), S)
+    assert d.mode == "neutral" and d.waiting and d.warmth_coming and d.air_zone
+    d = decide(sit(room=23.0, air=20.5, mode_since=NOW - 10 * M), S)
+    assert d.mode == "neutral" and d.gap_until == NOW + 20 * M
+    d = decide(sit(room=23.0, air=20.5, wait_forecast=WARM), S)
+    assert d.mode == "neutral" and d.held
+    # The room sensor wins when the two disagree.
+    assert decide(sit(room=24.9, air=20.0), S).mode == "cool"
+    # Only the sides of the profile mode.
+    assert decide(sit(room=23.0, air=30.0, profile_mode="heat"), S).mode == "neutral"
+    # Air unavailable: as without it.
+    assert decide(sit(room=23.0, air=None), S).mode == "neutral"
+    # Drifting after an early exit: the air may drift as far as the room.
+    drift = dict(mode_since=NOW - 40 * M, drift_until=NOW + 20 * M, drift_side="heat")
+    assert decide(sit(**drift, room=23.0, air=20.8), S).mode == "neutral"
+    assert decide(sit(**drift, room=23.0, air=20.6), S).mode == "heat"
+
+    # Heat mode: no idle exit and no early exit while the air is below.
+    heat = dict(mode="heat", mode_since=NOW - 3 * H, room=21.5)
+    assert decide(sit(**heat, idle_since=NOW - H, air=20.9), S).mode == "heat"
+    assert decide(sit(**heat, idle_since=NOW - H, air=21.0), S).mode == "neutral"
+    d = decide(sit(**heat, exit_forecast=HOT, air=20.9), S)
+    assert d.mode == "heat" and d.air_heat
+    assert decide(sit(**heat, exit_forecast=HOT, air=21.5), S).early_exit
+    # The hard limit still switches.
+    d = decide(sit(mode="heat", mode_since=NOW - 60, room=26.5, air=20.0), S)
+    assert d.mode == "cool" and d.reason == "hard"
+    cool = dict(mode="cool", mode_since=NOW - 3 * H, room=24.5)
+    assert decide(sit(**cool, idle_since=NOW - H, air=25.2), S).mode == "cool"
+    assert decide(sit(**cool, idle_since=NOW - H, air=24.0), S).mode == "neutral"
+
+
 def learn(**kw):
     base = dict(
         heating=True,

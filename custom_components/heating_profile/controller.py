@@ -58,6 +58,7 @@ from .const import (
     CONF_AC,
     CONF_ACTIVE_FAN_MODE,
     CONF_ACTIVE_POWER,
+    CONF_AIR_SENSOR,
     CONF_AUTO_TUNE,
     CONF_AVERAGE_WINDOW,
     CONF_COMMAND_GRACE,
@@ -365,6 +366,7 @@ class ClimateController:
         self.profile = profile
         self.settings = control_settings(options)
         self.room_sensor: str = options[CONF_ROOM_SENSOR]
+        self.air_sensor: str | None = options.get(CONF_AIR_SENSOR) or None
         self.ac: str = options[CONF_AC]
         self.power_sensor: str | None = options.get(CONF_POWER_SENSOR) or None
         self.compressor: str | None = options.get(CONF_COMPRESSOR) or None
@@ -375,6 +377,10 @@ class ClimateController:
         self.state = ControlState()
         self.view = ControlView()
         self.history = RoomHistory(_HISTORY_SECONDS)
+        self.air_history = RoomHistory(_HISTORY_SECONDS)
+        # Averaged air temperature of the last evaluation (None: not set or
+        # unavailable).
+        self._air: float | None = None
         self.forecast = (
             ForecastSource(hass) if self.settings[CONF_USE_FORECAST] else None
         )
@@ -399,6 +405,8 @@ class ClimateController:
         if self.state.enabled:
             self.view = ControlView(state=CONTROL_UNAVAILABLE, status="Starting")
         self._record_room(self.hass.states.get(self.room_sensor))
+        if self.air_sensor:
+            self._record_air(self.hass.states.get(self.air_sensor))
         hass = self.hass
         # After a (re)start the AC's integration may still switch from a
         # restored state to the real one: settle like after it (re)appeared,
@@ -410,6 +418,11 @@ class ClimateController:
                 hass, [self.room_sensor], self._async_room_changed
             ),
             async_track_state_change_event(hass, [self.ac], self._async_ac_changed),
+            async_track_state_change_event(
+                hass,
+                [e for e in (self.air_sensor,) if e],
+                self._async_air_changed,
+            ),
             async_track_state_change_event(
                 hass,
                 [e for e in (self.compressor, self.power_sensor, self.fan_speed) if e],
@@ -506,6 +519,15 @@ class ClimateController:
     @callback
     def _async_room_changed(self, event: Event[EventStateChangedData]) -> None:
         self._record_room(event.data["new_state"])
+
+    def _record_air(self, state: State | None) -> None:
+        value = self._number(state)
+        if value is not None:
+            self.air_history.add(dt_util.utcnow().timestamp(), value)
+
+    @callback
+    def _async_air_changed(self, event: Event[EventStateChangedData]) -> None:
+        self._record_air(event.data["new_state"])
 
     @callback
     def _async_activity_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -743,6 +765,13 @@ class ClimateController:
         self._record_room(room_state)
         room_ok = self._number(room_state) is not None
         room = self.history.mean(now, s[CONF_AVERAGE_WINDOW] * 60) if room_ok else None
+        air: float | None = None
+        if self.air_sensor:
+            air_state = self.hass.states.get(self.air_sensor)
+            self._record_air(air_state)
+            if self._number(air_state) is not None:
+                air = self.air_history.mean(now, s[CONF_AVERAGE_WINDOW] * 60)
+        self._air = air
         trend = (
             self.history.change(now, s[CONF_TREND_WINDOW] * 60)
             * 30
@@ -760,6 +789,7 @@ class ClimateController:
                 status="Control off",
                 attributes={
                     "room": None if room is None else round(room, 2),
+                    "air": _round_or_none(air, 2),
                     "trend_per_30min": round(trend, 2),
                 },
                 room=room,
@@ -819,6 +849,7 @@ class ClimateController:
             resume_side=st.resume_side,
             resume_from=st.resume_from,
             user_change=self._user_change(now),
+            air=air,
         )
         d = decide(situation, s)
 
@@ -1219,11 +1250,20 @@ class ClimateController:
                 f"Hard limit: room {r} °C, more than {s[CONF_HARD_MARGIN]:g} °C "
                 f"{side} {_t(limit)} °C"
             )
-        base = (
-            f"Near minimum ({r} °C, minimum {_t(limit)} °C)"
-            if heat
-            else f"Near maximum ({r} °C, maximum {_t(limit)} °C)"
-        )
+        if d.air_zone:
+            a = _t(self._air)
+            base = (
+                f"Air below the minimum ({a} °C, minimum {_t(limit)} °C, room {r} °C)"
+                if heat
+                else f"Air above the maximum ({a} °C, maximum {_t(limit)} °C, "
+                f"room {r} °C)"
+            )
+        else:
+            base = (
+                f"Near minimum ({r} °C, minimum {_t(limit)} °C)"
+                if heat
+                else f"Near maximum ({r} °C, maximum {_t(limit)} °C)"
+            )
         free = "sun or warmth" if heat else "cooler outside air"
         if d.reason == "no_forecast":
             return (
@@ -1324,7 +1364,14 @@ class ClimateController:
             status += note
         elif d.waiting:
             state = STATE_WAITING
-            word = "Near minimum" if d.heat_zone else "Near maximum"
+            if d.air_zone:
+                word = (
+                    f"Air below the minimum ({_t(self._air)} °C)"
+                    if d.heat_zone
+                    else f"Air above the maximum ({_t(self._air)} °C)"
+                )
+            else:
+                word = "Near minimum" if d.heat_zone else "Near maximum"
             if d.gap_until is not None:
                 what = "heating" if d.heat_zone else "cooling"
                 status = f"{word} – {what} possible from {_hm(d.gap_until)}"
@@ -1361,9 +1408,17 @@ class ClimateController:
                 )
                 waiting_until = dt_util.utc_from_timestamp(st.drift_until)
 
+        # The air sensor keeps the mode although the room may be at its target.
+        if d.mode == MODE_HEAT and d.air_heat and room is not None:
+            status += f" – air {_t(self._air)} °C still below the minimum"
+        elif d.mode == MODE_COOL and d.air_cool and room is not None:
+            status += f" – air {_t(self._air)} °C still above the maximum"
+
         attributes = {
             "mode": d.mode,
             "room": None if room is None else round(room, 2),
+            "air": _round_or_none(self._air, 2),
+            "air_outside_range": d.air_heat or d.air_cool,
             "minimum": d.low,
             "maximum": d.high,
             "target": target,

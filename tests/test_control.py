@@ -29,6 +29,7 @@ from custom_components.heating_profile.control import ForecastWindow
 from custom_components.heating_profile.controller import ControlState
 
 ROOM = "sensor.room"
+AIR = "sensor.air"
 AC = "climate.ac"
 POWER = "sensor.ac_power"
 COMP = "binary_sensor.compressor"
@@ -308,6 +309,44 @@ async def test_idle_exit_waits_for_minimum_time(
     assert st(hass, STATE) == "heating"
     await advance(hass, freezer, 12)
     assert st(hass, STATE) == "neutral"
+
+
+async def test_air_sensor_starts_and_holds_heat(
+    hass: HomeAssistant, local_time, freezer
+) -> None:
+    """Air below the minimum starts heating with the room in range; the idle
+    exit waits until the air is back in range."""
+    hass.states.async_set(AIR, "23.0", {"unit_of_measurement": "°C"})
+    entry, calls = await setup_control(
+        hass, local_time, freezer, {**OPTIONS, "air_sensor": AIR}
+    )
+    assert st(hass, STATE) == "neutral"
+    assert hass.states.get(STATUS).attributes["air"] == 23.0
+    hass.states.async_set(AIR, "20.5")
+    await advance(hass, freezer, 10)
+    assert st(hass, STATE) == "heating"
+    assert st(hass, REASON).startswith("Air below the minimum (")
+    assert st(hass, REASON).endswith(
+        "minimum 21.0 °C, room 23.0 °C), no sun or warmth expected"
+    )
+    assert sent(calls)[0] == ("set_hvac_mode", {"hvac_mode": "heat"})
+    set_ac(hass, "heat", 23.5, "silent")
+    # The room is above the target and the AC idles: heat mode stays while
+    # the air is below the minimum.
+    await advance(hass, freezer, 180)
+    assert st(hass, STATE) == "heating"
+    assert st(hass, STATUS) == (
+        "Heating mode – holding 21.3 °C – air 20.5 °C still below the minimum"
+    )
+    assert hass.states.get(STATUS).attributes["air_outside_range"] is True
+    hass.states.async_set(AIR, "21.5")
+    await advance(hass, freezer, 10)
+    assert st(hass, STATE) == "neutral"
+    # Unavailable air sensor: ignored.
+    hass.states.async_set(AIR, "unavailable")
+    await advance(hass, freezer, 40)
+    assert st(hass, STATE) == "neutral"
+    assert hass.states.get(STATUS).attributes["air"] is None
 
 
 async def test_learning_raises_and_lowers_the_offset(
