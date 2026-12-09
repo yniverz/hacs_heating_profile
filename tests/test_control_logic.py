@@ -8,6 +8,7 @@ from custom_components.heating_profile.control import (
     ForecastWindow,
     RoomHistory,
     Situation,
+    air_cycle_limits,
     cycle_limits,
     cycle_phase,
     decide,
@@ -418,3 +419,43 @@ def test_anti_short_cycle_phases() -> None:
     assert cool("rest", NOW - 15 * M, 24.9) == "run"
     assert cool("rest", NOW - 14 * M, 25.4) == "rest"
     assert cool("rest", NOW - 1 * M, 26.5) == "run"
+
+
+def test_anti_short_cycle_with_air_sensor() -> None:
+    """The air starts a run below the minimum (or ends a rest), and a run
+    lasts until room and air are both past their stop points."""
+    assert air_cycle_limits(True, 21.0, 25.0, S) == pytest.approx((21.0, 21.7))
+    assert air_cycle_limits(False, 21.0, 25.0, S) == pytest.approx((25.0, 24.3))
+
+    def phase(heating, phase, since, room, air):
+        return cycle_phase(
+            heating=heating,
+            phase=phase,
+            phase_since=since,
+            now=NOW,
+            room=room,
+            low=21.0,
+            high=25.0,
+            settings=S,
+            air=air,
+        )
+
+    # Warm surface, cold air: a run, not a rest.
+    assert phase(True, None, None, 23.0, 20.5) == "run"
+    assert phase(True, None, None, 23.0, 21.7) == "rest"
+    assert phase(True, None, None, 23.0, None) == "rest"  # air unavailable
+    # A rest ends when the air drops below the minimum (after the minimum time).
+    assert phase(True, "rest", NOW - 15 * M, 23.0, 20.9) == "run"
+    assert phase(True, "rest", NOW - 15 * M, 23.0, 21.0) == "rest"
+    assert phase(True, "rest", NOW - 14 * M, 23.0, 20.0) == "rest"
+    # A run lasts until the air reaches min + 0.7 too.
+    assert phase(True, "run", NOW - 30 * M, 23.0, 21.6) == "run"
+    assert phase(True, "run", NOW - 30 * M, 23.0, 21.7) == "rest"
+    assert phase(True, "run", NOW - 30 * M, 21.5, 22.0) == "run"  # room not yet
+    # The maximum still ends a run early.
+    assert phase(True, "run", NOW - 5 * M, 25.0, 20.0) == "rest"
+    # Cooling mirrored.
+    assert phase(False, None, None, 23.0, 25.5) == "run"
+    assert phase(False, "rest", NOW - 15 * M, 23.0, 25.1) == "run"
+    assert phase(False, "run", NOW - 30 * M, 23.0, 24.4) == "run"
+    assert phase(False, "run", NOW - 30 * M, 23.0, 24.3) == "rest"

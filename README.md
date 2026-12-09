@@ -288,9 +288,11 @@ Off by default (0 min).
   maximum — with the same waiting, gap and lockout as above. If the two
   sensors disagree (air cold, room near the maximum), the room sensor wins.
   A mode isn't left (idle exit or early switch) while the air is still
-  outside the range; the target, setpoint and learning still follow the room
-  sensor, and the hard limit is the room sensor's only. The status shows the
-  air in the `air` and `air_outside_range` attributes.
+  outside the range, and the anti short cycle runs on the air too (see
+  there). The target and setpoint still follow the room sensor, learning is
+  paused while the air is outside the range, and the hard limit is the room
+  sensor's only. The status shows the air in the `air` and
+  `air_outside_range` attributes.
 - **Heat → neutral** when the AC has idled for 60 min (power sensor or
   compressor), the room is at the target and the mode has lasted 2 h (and
   the air sensor, if set, is back at least at the minimum).
@@ -364,7 +366,13 @@ setpoint in heat mode (e.g. a built-in heating compensation that makes
 during a rest and gets 17 °C (cooling: 30 °C) instead, with the fan following
 *compressor off*.
 
-The room is averaged over 5 min for this. Learning is paused while the switch
+With an air temperature sensor, a rest also ends (after its minimum time)
+when the air drops below the minimum (cooling: rises above the maximum), and
+a run only ends once the air is back at the minimum + 0.7 °C (cooling:
+maximum − 0.7 °C; the same band width as the room's 0.1 → 0.8 °C) too. So a
+warm surface with cold air still heats.
+
+The room (and air) is averaged over 5 min for this. Learning is paused while the switch
 is on; leaving heat/cool mode (e.g. after 60 idle minutes in a long rest)
 works as before. If the compressor still stops during a run, raise *Setpoint
 while running*.

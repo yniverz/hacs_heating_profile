@@ -535,6 +535,18 @@ def cycle_limits(
     return high - start, high - stop
 
 
+def air_cycle_limits(
+    heating: bool, low: float, high: float, settings: dict
+) -> tuple[float, float]:
+    """(start, stop) of a run for the air sensor: heating starts below the
+    minimum and runs up to the minimum + the width of the room's band (stop
+    margin - start margin); cooling mirrored."""
+    width = settings[CONF_CYCLE_STOP_MARGIN] - settings[CONF_START_MARGIN]
+    if heating:
+        return low, low + width
+    return high, high - width
+
+
 def cycle_phase(
     *,
     heating: bool,
@@ -546,29 +558,34 @@ def cycle_phase(
     high: float | None,
     settings: dict,
     skip_min_rest: bool = False,
+    air: float | None = None,
 ) -> str:
     """Next phase (run / rest) of the anti short cycle in heat or cool mode.
 
     A run lasts until the room reaches the stop point, a rest until it is
     back at the start point, each at least its minimum time. Only reaching
     the other limit ends a run early, only the hard limit (or a change by the
-    user, `skip_min_rest`) a rest.
+    user, `skip_min_rest`) a rest. With an air sensor (`air`), a rest also
+    ends when the air is outside the range, and a run lasts until the air is
+    back past its own stop point too.
     """
     elapsed = now - phase_since if phase_since is not None else float("inf")
     hard = settings[CONF_HARD_MARGIN]
     if heating:
         assert low is not None
         start, stop = cycle_limits(True, low, 0.0, settings)
-        done = room >= stop
+        air_start, air_stop = air_cycle_limits(True, low, 0.0, settings)
+        done = room >= stop and (air is None or air >= air_stop)
         too_far = high is not None and room >= high
-        restart = room <= start
+        restart = room <= start or (air is not None and air < air_start)
         urgent = room <= low - hard
     else:
         assert high is not None
         start, stop = cycle_limits(False, 0.0, high, settings)
-        done = room <= stop
+        air_start, air_stop = air_cycle_limits(False, 0.0, high, settings)
+        done = room <= stop and (air is None or air <= air_stop)
         too_far = low is not None and room <= low
-        restart = room >= start
+        restart = room >= start or (air is not None and air > air_start)
         urgent = room >= high + hard
     if phase == PHASE_RUN:
         min_run = settings[CONF_CYCLE_MIN_RUN] * 60

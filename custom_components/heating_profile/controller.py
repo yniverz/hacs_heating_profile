@@ -134,6 +134,7 @@ from .control import (
     ForecastWindow,
     RoomHistory,
     Situation,
+    air_cycle_limits,
     cycle_limits,
     cycle_phase,
     decide,
@@ -870,7 +871,10 @@ class ClimateController:
         if target != st.last_target:
             st.last_target, st.target_changed_at = target, now
         # With the anti short cycle the AC doesn't hold a setpoint: no learning.
-        if target is not None and not st.anti_short_cycle:
+        # Nor while the air sensor keeps the mode: the room may be past the
+        # target then, which would wrongly lower the offset.
+        air_holds = d.air_heat if d.mode == MODE_HEAT else d.air_cool
+        if target is not None and not st.anti_short_cycle and not air_holds:
             self._learn(
                 d.mode == MODE_HEAT,
                 target,
@@ -1045,13 +1049,17 @@ class ClimateController:
         now: float,
     ) -> float:
         """Setpoint with the anti short cycle: run or rest, decided on the
-        room sensor. A run gets the room +/- the run margin, so the AC keeps
-        its compressor on; a rest a low (cooling: high) setpoint,
-        so it stays off (a setpoint of its own that it surely accepts)."""
+        room sensor (and the air sensor, if set). A run gets the room +/- the
+        run margin, so the AC keeps its compressor on; a rest a low (cooling:
+        high) setpoint, so it stays off (a setpoint of its own that it surely
+        accepts)."""
         st, s = self.state, self.settings
         short = self.history.mean(now, s[CONF_CYCLE_AVERAGE] * 60)
         value = short if short is not None else room
         assert value is not None  # no room reading: neutral, no target
+        air = None
+        if self._air is not None:
+            air = self.air_history.mean(now, s[CONF_CYCLE_AVERAGE] * 60)
         phase = cycle_phase(
             heating=heating,
             phase=st.phase,
@@ -1062,6 +1070,7 @@ class ClimateController:
             high=d.high,
             settings=s,
             skip_min_rest=self._user_change(now),
+            air=air,
         )
         if phase != st.phase:
             _LOGGER.debug("Anti short cycle: %s -> %s", st.phase, phase)
@@ -1288,9 +1297,18 @@ class ClimateController:
             d.high if d.high is not None else 0.0,
             s,
         )
+        air_start, air_stop = air_cycle_limits(
+            heating,
+            d.low if d.low is not None else 0.0,
+            d.high if d.high is not None else 0.0,
+            s,
+        )
+        air = self._air is not None
         assert st.phase_since is not None
         if st.phase == PHASE_RUN:
             text = f"running until {_t(stop)} °C"
+            if air:
+                text += f" and air {_t(air_stop)} °C"
             until = st.phase_since + s[CONF_CYCLE_MIN_RUN] * 60
             extra = "at least until"
         else:
@@ -1300,6 +1318,9 @@ class ClimateController:
                 if s[CONF_CYCLE_REST_FAN]
                 else f"resting, runs again at {_t(start)} °C"
             )
+            if air:
+                side = "below" if heating else "above"
+                text += f" or air {side} {_t(air_start)} °C"
             until = st.phase_since + s[CONF_CYCLE_MIN_REST] * 60
             extra = "not before"
         if dt_util.utcnow().timestamp() < until:

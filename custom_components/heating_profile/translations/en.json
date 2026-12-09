@@ -164,7 +164,7 @@
         },
         "data_description": {
           "room_sensor": "The control decides on this sensor (averaged): when to start, what to hold, when to stop.",
-          "air_sensor": "Optional, e.g. the air temperature when the room sensor is a surface or felt temperature. Outside the range (below the minimum, above the maximum; averaged) it also starts heating or cooling, with the same waiting as the room sensor, and a mode isn't left while it is still outside. Setpoint and learning still follow the room sensor.",
+          "air_sensor": "Optional, e.g. the air temperature when the room sensor is a surface or felt temperature. Outside the range (below the minimum, above the maximum; averaged) it also starts heating or cooling, with the same waiting as the room sensor, and a mode isn't left while it is still outside. The anti short cycle runs on it too. The setpoint still follows the room sensor; learning pauses while the air is outside the range.",
           "ac_entity": "Climate entity of the AC that gets the commands.",
           "power_sensor": "Shows whether the AC is working and how hard. Used to leave a mode when the AC idles, and for learning. This or the compressor sensor is required.",
           "compressor_sensor": "On while the compressor runs. Used instead of the power sensor if that isn't set; for the fan mode it is used first.",

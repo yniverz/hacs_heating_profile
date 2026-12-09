@@ -1170,6 +1170,43 @@ async def test_anti_short_cycle(hass: HomeAssistant, freezer, control) -> None:
     assert st(hass, STATUS) == "Heating mode – holding 21.3 °C"
 
 
+async def test_anti_short_cycle_with_air_sensor(
+    hass: HomeAssistant, local_time, freezer
+) -> None:
+    """Warm surface, cold air: the anti short cycle runs on the air too."""
+    hass.states.async_set(AIR, "23.0", {"unit_of_measurement": "°C"})
+    entry, calls = await setup_control(
+        hass, local_time, freezer, {**OPTIONS, "air_sensor": AIR}
+    )
+    c = controller(entry)
+    await c.async_set_anti_short_cycle(True)
+    hass.states.async_set(AIR, "20.5")
+    await advance(hass, freezer, 10)
+    assert st(hass, STATE) == "heating" and c.state.phase == "run"
+    # Run setpoint from the room sensor: 23.0 + 5.
+    assert ("set_temperature", {"temperature": 28.0}) in sent(calls)
+    set_ac(hass, "heat", 28.0, "silent")
+    run_start = c.state.phase_since
+    assert st(hass, STATUS).startswith(
+        "Heating – running until 21.8 °C and air 21.7 °C "
+        f"(at least until {hm(run_start + 1200)})"
+    )
+    # The air warms past its stop point: rest after the minimum run.
+    hass.states.async_set(AIR, "22.0")
+    await advance(hass, freezer, 20)
+    assert c.state.phase == "rest"
+    set_ac(hass, "fan_only", 28.0, "silent")
+    assert st(hass, STATUS).startswith(
+        "Heating – resting with fan only, runs again at 21.1 °C or air below 21.0 °C"
+    )
+    # The air cools again: a run after the minimum rest, the room still warm.
+    hass.states.async_set(AIR, "20.5")
+    await advance(hass, freezer, 15)
+    assert c.state.phase == "run"
+    assert ("set_hvac_mode", {"hvac_mode": "heat"}) in sent(calls)
+    assert c.state.offset_heat == 2.0
+
+
 async def test_anti_short_cycle_cooling_and_reset(
     hass: HomeAssistant, freezer, control
 ) -> None:
