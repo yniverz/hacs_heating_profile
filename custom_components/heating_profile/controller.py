@@ -31,6 +31,9 @@ from homeassistant.components.climate import (
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_TEMPERATURE,
+    STATE_HOME,
+    STATE_NOT_HOME,
+    STATE_OFF as HA_STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -85,6 +88,7 @@ from .const import (
     CONF_MAX_WAIT,
     CONF_PAUSE,
     CONF_POWER_SENSOR,
+    CONF_PRESENCE_SENSOR,
     CONF_ROOM_SENSOR,
     CONF_STANDBY_FAN_MODE,
     CONF_TRANSITION_FAN_MODE,
@@ -368,6 +372,7 @@ class ClimateController:
         self.settings = control_settings(options)
         self.room_sensor: str = options[CONF_ROOM_SENSOR]
         self.air_sensor: str | None = options.get(CONF_AIR_SENSOR) or None
+        self.presence: str | None = options.get(CONF_PRESENCE_SENSOR) or None
         self.ac: str = options[CONF_AC]
         self.power_sensor: str | None = options.get(CONF_POWER_SENSOR) or None
         self.compressor: str | None = options.get(CONF_COMPRESSOR) or None
@@ -379,9 +384,10 @@ class ClimateController:
         self.view = ControlView()
         self.history = RoomHistory(_HISTORY_SECONDS)
         self.air_history = RoomHistory(_HISTORY_SECONDS)
-        # Averaged air temperature of the last evaluation (None: not set or
-        # unavailable).
+        # Averaged air temperature of the last evaluation as used by the
+        # control (None: not set, unavailable or away) and as measured.
         self._air: float | None = None
+        self._air_measured: float | None = None
         self.forecast = (
             ForecastSource(hass) if self.settings[CONF_USE_FORECAST] else None
         )
@@ -423,6 +429,11 @@ class ClimateController:
                 hass,
                 [e for e in (self.air_sensor,) if e],
                 self._async_air_changed,
+            ),
+            async_track_state_change_event(
+                hass,
+                [e for e in (self.presence,) if e],
+                self._async_presence_changed,
             ),
             async_track_state_change_event(
                 hass,
@@ -529,6 +540,31 @@ class ClimateController:
     @callback
     def _async_air_changed(self, event: Event[EventStateChangedData]) -> None:
         self._record_air(event.data["new_state"])
+
+    def _present(self) -> bool | None:
+        """Whether someone is home (None: no presence entity set). Away is
+        `not_home` or another zone (person, device tracker), `off` (occupancy
+        sensor, input boolean) or an empty zone; anything else, unknown and
+        unavailable included, counts as home."""
+        if not self.presence:
+            return None
+        state = self.hass.states.get(self.presence)
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return True
+        if state.domain in ("person", "device_tracker"):
+            return state.state == STATE_HOME
+        if state.domain == "zone":
+            try:
+                return float(state.state) > 0
+            except ValueError:
+                return True
+        return state.state not in (HA_STATE_OFF, STATE_NOT_HOME)
+
+    @callback
+    def _async_presence_changed(self, event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if old is None or new is None or old.state != new.state:
+            self._schedule_evaluate()
 
     @callback
     def _async_activity_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -766,13 +802,16 @@ class ClimateController:
         self._record_room(room_state)
         room_ok = self._number(room_state) is not None
         room = self.history.mean(now, s[CONF_AVERAGE_WINDOW] * 60) if room_ok else None
-        air: float | None = None
+        measured: float | None = None
         if self.air_sensor:
             air_state = self.hass.states.get(self.air_sensor)
             self._record_air(air_state)
             if self._number(air_state) is not None:
-                air = self.air_history.mean(now, s[CONF_AVERAGE_WINDOW] * 60)
-        self._air = air
+                measured = self.air_history.mean(now, s[CONF_AVERAGE_WINDOW] * 60)
+        # Away: the air sensor doesn't count, only the room sensor.
+        present = self._present()
+        air = measured if present is not False else None
+        self._air, self._air_measured = air, measured
         trend = (
             self.history.change(now, s[CONF_TREND_WINDOW] * 60)
             * 30
@@ -790,7 +829,8 @@ class ClimateController:
                 status="Control off",
                 attributes={
                     "room": None if room is None else round(room, 2),
-                    "air": _round_or_none(air, 2),
+                    "air": _round_or_none(measured, 2),
+                    "present": present,
                     "trend_per_30min": round(trend, 2),
                 },
                 room=room,
@@ -1438,7 +1478,9 @@ class ClimateController:
         attributes = {
             "mode": d.mode,
             "room": None if room is None else round(room, 2),
-            "air": _round_or_none(self._air, 2),
+            "air": _round_or_none(self._air_measured, 2),
+            "present": self._present(),
+            "air_in_use": self._air is not None,
             "air_outside_range": d.air_heat or d.air_cool,
             "minimum": d.low,
             "maximum": d.high,

@@ -247,6 +247,7 @@ data:
 | --- | --- |
 | Room temperature sensor | The control decides on this sensor: when to start, what to hold, when to stop. Required. |
 | Air temperature sensor | Optional second sensor, e.g. the air temperature when the room sensor is a surface or felt temperature. Outside the range it also starts heat/cool, see below. |
+| Presence | Optional: person, device tracker (e.g. your phone), occupancy/presence sensor or zone. While away, the air temperature sensor is ignored, see below. |
 | Air conditioner | Climate entity that gets the commands. Required. |
 | AC power sensor | Shows whether the AC works and how hard (leaving a mode, learning). This or the compressor sensor is required. |
 | Compressor running sensor | Used instead of the power sensor if that isn't set; for the fan mode it is used first. |
@@ -293,6 +294,14 @@ Off by default (0 min).
   paused while the air is outside the range, and the hard limit is the room
   sensor's only. The status shows the air in the `air` and
   `air_outside_range` attributes.
+- **Presence (optional, with the air sensor):** while nobody is home the air
+  sensor is ignored — it neither starts nor holds a mode, nor counts for the
+  anti short cycle — and the control runs on the room sensor alone, as
+  without an air sensor. Away is `not_home` or another zone (person, device
+  tracker), `off` (occupancy sensor, input boolean) or an empty zone (state
+  0); unknown or unavailable counts as home. A change takes effect at once.
+  The status shows it in the `present` and `air_in_use` attributes (`air`
+  still shows the measured air).
 - **Heat → neutral** when the AC has idled for 60 min (power sensor or
   compressor), the room is at the target and the mode has lasted 2 h (and
   the air sensor, if set, is back at least at the minimum).

@@ -65,6 +65,10 @@ CONF_ROOM_SENSOR = "room_sensor"
 # surface estimate): outside the range it also starts heat/cool, and a mode
 # isn't left while it is still outside.
 CONF_AIR_SENSOR = "air_sensor"
+# Optional presence entity (person, device tracker, occupancy sensor, zone):
+# while away, the air sensor is ignored and only the room sensor counts.
+# Unknown/unavailable counts as home.
+CONF_PRESENCE_SENSOR = "presence_sensor"
 CONF_AC = "ac_entity"
 CONF_POWER_SENSOR = "power_sensor"
 CONF_COMPRESSOR = "compressor_sensor"
@@ -73,6 +77,7 @@ CONF_USE_FORECAST = "use_forecast"
 SOURCE_KEYS = (
     CONF_ROOM_SENSOR,
     CONF_AIR_SENSOR,
+    CONF_PRESENCE_SENSOR,
     CONF_AC,
     CONF_POWER_SENSOR,
     CONF_COMPRESSOR,

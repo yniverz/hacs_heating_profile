@@ -64,6 +64,7 @@ from .const import (
     CONF_OFFSET_STEP,
     CONF_PAUSE,
     CONF_POWER_SENSOR,
+    CONF_PRESENCE_SENSOR,
     CONF_ROOM_SENSOR,
     CONF_STANDBY_FAN_MODE,
     CONF_START_MARGIN,
@@ -131,6 +132,15 @@ NUMBERS: dict[str, tuple[float, float, float, str]] = {
     CONF_AVERAGE_WINDOW: (1, 60, 1, "min"),
     CONF_TREND_WINDOW: (5, 180, 5, "min"),
 }
+# Entities that tell whether someone is home (see controller._present).
+PRESENCE_DOMAINS = [
+    "person",
+    "device_tracker",
+    "binary_sensor",
+    "input_boolean",
+    "zone",
+]
+
 BOOLEANS = (CONF_EARLY_EXIT, CONF_AUTO_TUNE, CONF_CYCLE_REST_FAN)
 
 SECTIONS: dict[str, tuple[str, ...]] = {
@@ -296,6 +306,9 @@ class HeatingProfileOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_AIR_SENSOR, description=suggested(CONF_AIR_SENSOR)
                 ): _entity(["sensor"], "temperature"),
+                vol.Optional(
+                    CONF_PRESENCE_SENSOR, description=suggested(CONF_PRESENCE_SENSOR)
+                ): _entity(PRESENCE_DOMAINS),
                 vol.Optional(CONF_AC, description=suggested(CONF_AC)): _entity(
                     ["climate"]
                 ),

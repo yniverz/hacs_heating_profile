@@ -218,6 +218,7 @@ async def test_flow_over_http_api(hass: HomeAssistant, hass_client) -> None:
     assert names == [
         "room_sensor",
         "air_sensor",
+        "presence_sensor",
         "ac_entity",
         "power_sensor",
         "compressor_sensor",

@@ -30,6 +30,7 @@ from custom_components.heating_profile.controller import ControlState
 
 ROOM = "sensor.room"
 AIR = "sensor.air"
+PHONE = "device_tracker.phone"
 AC = "climate.ac"
 POWER = "sensor.ac_power"
 COMP = "binary_sensor.compressor"
@@ -347,6 +348,84 @@ async def test_air_sensor_starts_and_holds_heat(
     await advance(hass, freezer, 40)
     assert st(hass, STATE) == "neutral"
     assert hass.states.get(STATUS).attributes["air"] is None
+
+
+async def test_presence_away_ignores_the_air_sensor(
+    hass: HomeAssistant, local_time, freezer
+) -> None:
+    """Away, only the room sensor counts: cold air neither starts nor holds
+    heat mode. Back home (or unknown presence) the air counts again."""
+    hass.states.async_set(AIR, "23.0", {"unit_of_measurement": "°C"})
+    hass.states.async_set(PHONE, "not_home")
+    entry, calls = await setup_control(
+        hass,
+        local_time,
+        freezer,
+        {**OPTIONS, "air_sensor": AIR, "presence_sensor": PHONE},
+    )
+    hass.states.async_set(AIR, "20.5")
+    await advance(hass, freezer, 10)
+    assert st(hass, STATE) == "neutral"
+    attrs = hass.states.get(STATUS).attributes
+    assert attrs["air"] == 20.5
+    assert attrs["present"] is False
+    assert attrs["air_in_use"] is False
+    assert attrs["air_outside_range"] is False
+    assert sent(calls) == []
+    # Another zone is away too.
+    hass.states.async_set(PHONE, "work")
+    await advance(hass, freezer, 5)
+    assert st(hass, STATE) == "neutral"
+    # Home: the cold air starts heating.
+    hass.states.async_set(PHONE, "home")
+    await advance(hass, freezer, 2)
+    assert st(hass, STATE) == "heating"
+    assert st(hass, REASON).startswith("Air below the minimum (")
+    assert hass.states.get(STATUS).attributes["present"] is True
+    assert sent(calls)[0] == ("set_hvac_mode", {"hvac_mode": "heat"})
+    set_ac(hass, "heat", 23.5, "silent")
+    await advance(hass, freezer, 180)
+    assert st(hass, STATE) == "heating"
+    # Leaving: the air no longer holds heat mode, the idle exit ends it.
+    hass.states.async_set(PHONE, "not_home")
+    await advance(hass, freezer, 10)
+    assert st(hass, STATE) == "neutral"
+    # Unavailable presence counts as home.
+    hass.states.async_set(PHONE, "unavailable")
+    await advance(hass, freezer, 2)
+    assert hass.states.get(STATUS).attributes["present"] is True
+    assert hass.states.get(STATUS).attributes["air_in_use"] is True
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "away", "home"),
+    [
+        ("person.me", "not_home", "home"),
+        ("binary_sensor.occupancy", "off", "on"),
+        ("input_boolean.home", "off", "on"),
+        ("zone.home", "0", "1"),
+    ],
+)
+async def test_presence_entity_kinds(
+    hass: HomeAssistant, local_time, freezer, entity_id: str, away: str, home: str
+) -> None:
+    """Each kind of presence entity: away ignores the air, home uses it."""
+    hass.states.async_set(AIR, "23.0", {"unit_of_measurement": "°C"})
+    hass.states.async_set(entity_id, away)
+    entry, calls = await setup_control(
+        hass,
+        local_time,
+        freezer,
+        {**OPTIONS, "air_sensor": AIR, "presence_sensor": entity_id},
+    )
+    attrs = hass.states.get(STATUS).attributes
+    assert attrs["present"] is False
+    assert attrs["air_in_use"] is False
+    hass.states.async_set(entity_id, home)
+    await advance(hass, freezer, 1)
+    attrs = hass.states.get(STATUS).attributes
+    assert attrs["present"] is True
+    assert attrs["air_in_use"] is True
 
 
 async def test_learning_raises_and_lowers_the_offset(
