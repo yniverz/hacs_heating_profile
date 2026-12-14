@@ -117,6 +117,8 @@ from .const import (
     MODE_HEAT,
     MODE_NEUTRAL,
     MODES,
+    PERIOD_DAY,
+    PERIOD_MORNING,
     PHASE_REST,
     PHASE_RUN,
     RESEND_INTERVAL_SECONDS,
@@ -787,7 +789,12 @@ class ClimateController:
         look = self.settings[CONF_LOOK_AHEAD] * 60
         if look > 0:
             switch_at, next_period = self.profile.upcoming(now_dt)
-            if next_period != period and (switch_at - now_dt).total_seconds() <= look:
+            # Not at the end of the morning: the morning would get shorter.
+            if (
+                next_period != period
+                and not (period == PERIOD_MORNING and next_period == PERIOD_DAY)
+                and (switch_at - now_dt).total_seconds() <= look
+            ):
                 low, high = self.profile.period_range(next_period)
                 return low, high, f"{next_period} from {_hm(switch_at.timestamp())}"
         return low, high, None

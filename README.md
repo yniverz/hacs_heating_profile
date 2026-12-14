@@ -6,8 +6,9 @@
 
 A virtual thermostat per room: one device with a **climate entity** that holds
 a day and a night **temperature range** (minimum and maximum), the times when
-day and night start, and a Heat / Cool / Auto (range) / Off mode. It comes with
-its own **dashboard card**.
+day and night start, and a Heat / Cool / Auto (range) / Off mode. An optional
+**morning** range applies in the first minutes of the day, e.g. a short warm
+boost after the night. It comes with its own **dashboard card**.
 
 On its own it only stores the values (they survive restarts) and shows the
 range that applies right now, so your automations can drive thermostats or
@@ -59,8 +60,10 @@ The card shows:
 - **A Day / Night badge**. Tap it to switch to the other period until the next
   scheduled switch ("Manual until 22:00").
 - **Heat, Cool, Auto (range) and Off** buttons.
-- **Day and Night rows**, each with its minimum and maximum (− / +) and start
-  time. The end of the range the current mode doesn't use is dimmed.
+- **Day, Morning and Night rows**, each with its minimum and maximum (− / +);
+  Day and Night with their start time, Morning with its duration in minutes
+  (0 = off, the row is dimmed). The end of the range the current mode doesn't
+  use is dimmed.
 
 If the card doesn't show up right after installing or updating, reload the
 browser page (on the mobile app: Settings → Companion app → Debugging →
@@ -81,6 +84,9 @@ Entity IDs come from the name; for a profile called `Living room`:
 | `number.living_room_day_maximum` | 25.0 °C | configuration, 5–30 °C, step 0.5 |
 | `number.living_room_night_minimum` | 17.0 °C | configuration, 5–30 °C, step 0.5 |
 | `number.living_room_night_maximum` | 24.0 °C | configuration, 5–30 °C, step 0.5 |
+| `number.living_room_morning_minimum` | day minimum | configuration, 5–30 °C, step 0.5 |
+| `number.living_room_morning_maximum` | day maximum | configuration, 5–30 °C, step 0.5 |
+| `number.living_room_morning_duration` | 0 min | configuration, 0–240 min, step 5; 0 = no morning |
 | `time.living_room_day_starts` | 06:00 | configuration |
 | `time.living_room_night_starts` | 22:00 | configuration |
 | `button.living_room_start_day_now` | | day from now until the next scheduled switch (see below) |
@@ -96,7 +102,27 @@ is active anyway, changes nothing; the other button cancels it. It is the same
 as choosing the preset (or tapping the Day/Night badge on the card), and like
 any change of yours it lets the climate control start heating/cooling at once.
 
-The six settings entities are **configuration entities**. They appear under
+### Morning
+
+The morning is the start of the day with its own range: with *Morning
+duration* 60 and day starting at 08:00, 08:00–09:00 uses the morning range and
+09:00–22:00 the day range. In winter set the morning minimum above the day
+minimum for a short warm boost after getting up; in summer a lower morning
+maximum cools a bit more first. It is off (0 min) until you set a duration;
+the morning range starts as a copy of the day range.
+
+- `period` is `morning` then, the preset stays `day` (the morning is part of
+  the day). Changing the target during the morning changes the morning range.
+- *Start day now* (or the `day` preset) during the morning skips the rest of
+  it: day until the night starts. *Start night now* gives night until then.
+- A day started early by hand (e.g. *Start day now* at 05:00 with day at
+  06:00) is followed by the scheduled morning at 06:00.
+- If the day is shorter than the morning, the morning lasts until the night.
+- Automations that wait for `period` to become `day` fire at the end of the
+  morning while it is on; use `to: [morning, day]` or the preset for the start
+  of the day.
+
+The nine settings entities are **configuration entities**. They appear under
 the device's *Configuration* section and are left out of auto-generated
 dashboards, but automations can still use them.
 
@@ -108,9 +134,10 @@ dashboards, but automations can still use them.
   stored and your automations decide what it means; with one, the control
   acts on it (see [Climate control](#climate-control)). Turning it on again
   restores the last mode (heat, cool or heat_cool).
-- **Period:** day between *Day starts* and *Night starts*, otherwise night.
-  The day range may cross midnight (e.g. day 20:00 → night 04:00). If both
-  times are equal, it is always night.
+- **Period:** day between *Day starts* and *Night starts*, otherwise night;
+  `morning` in the first *Morning duration* minutes of the day (see
+  [Morning](#morning)). The day range may cross midnight (e.g. day 20:00 →
+  night 04:00). If both times are equal, it is always night.
 - **Target:** follows the mode and the current period.
 
   | Mode | `temperature` | `target_temp_low` / `target_temp_high` |
@@ -137,13 +164,15 @@ dashboards, but automations can still use them.
 | `temperature` | `21.0` | active target in heat/cool (standard climate attribute) |
 | `target_temp_low` / `target_temp_high` | `21.0` / `25.0` | active range in heat_cool (standard climate attributes) |
 | `preset_mode` | `day` | standard climate attribute |
-| `period` | `day` / `night` | same as the preset |
+| `period` | `day` / `night` / `morning` | same as the preset, except in the morning (preset `day`) |
 | `day_temp` / `day_temp_high` | `21.0` / `25.0` | day minimum / maximum, in every mode |
 | `night_temp` / `night_temp_high` | `17.0` / `24.0` | night minimum / maximum, in every mode |
+| `morning_temp` / `morning_temp_high` | `23.0` / `25.0` | morning minimum / maximum, in every mode |
+| `morning_duration` | `60` | minutes of the morning, `0` = off |
 | `day_start` | `06:00:00` | |
 | `night_start` | `22:00:00` | |
 | `override` | `false` | `true` while a manual day/night override is active |
-| `next_switch` | `2026-01-15T22:00:00+01:00` | when the period changes next |
+| `next_switch` | `2026-01-15T22:00:00+01:00` | when the period changes next (also the end of the morning) |
 
 ## Actions
 
@@ -161,6 +190,9 @@ data:
   day_temperature_high: 25     # day maximum
   night_temperature: 17
   night_temperature_high: 23
+  morning_temperature: 23      # morning minimum
+  morning_temperature_high: 25
+  morning_duration: 60         # minutes, 0 = off
   day_start: "06:30"
   night_start: "22:30"
 ```
@@ -324,7 +356,9 @@ Off by default (0 min).
   by the room or the day/night switch keep all of these.
 - **Look ahead:** 30 min before a day/night switch (or the end of a manual
   override) the next period's range applies: pre-heat/-cool for it, skip
-  what the old range no longer needs.
+  what the old range no longer needs. Before the morning it pre-heats/-cools
+  for the morning range; the end of the morning is not looked ahead to, so the
+  morning keeps its full length.
 
 **2. Setpoint and fan.** The fan runs *Fan while heating/cooling* (auto)
 while the compressor runs and *compressor off* (silent) while it doesn't, so
@@ -405,6 +439,12 @@ For a profile called `Living room`:
 | diagnostic sensors (disabled by default) | room average, room trend, forecast outside minimum/maximum and radiation for the next waiting window, AC setpoint, waiting until, paused until |
 
 ## Upgrading
+
+### From 0.14.x
+
+New *Morning* range and duration per profile (see [Morning](#morning)). It is
+off until you set a duration, so nothing changes by itself. Reload the
+browser page for the new card row.
 
 ### From 0.11.x
 

@@ -1,4 +1,4 @@
-"""Day/night minimum and maximum temperature settings."""
+"""Day/night/morning minimum and maximum temperature settings."""
 
 from __future__ import annotations
 
@@ -8,12 +8,20 @@ from homeassistant.components.number import (
     NumberEntityDescription,
     NumberMode,
 )
-from homeassistant.const import EntityCategory, UnitOfTemperature
+from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import HeatingProfileConfigEntry
-from .const import CONF_OFFSET_MAX, CONF_OFFSET_MIN, MAX_TEMP, MIN_TEMP, TEMP_STEP
+from .const import (
+    CONF_OFFSET_MAX,
+    CONF_OFFSET_MIN,
+    MAX_MORNING_DURATION,
+    MAX_TEMP,
+    MIN_TEMP,
+    MORNING_DURATION_STEP,
+    TEMP_STEP,
+)
 from .entity import ControlEntity, HeatingProfileEntity
 
 # The key doubles as the attribute name on HeatingProfileData. The minimum
@@ -27,6 +35,14 @@ DESCRIPTIONS = (
     NumberEntityDescription(
         key="night_temp_high", translation_key="night_temperature_high"
     ),
+    NumberEntityDescription(key="morning_temp", translation_key="morning_temperature"),
+    NumberEntityDescription(
+        key="morning_temp_high", translation_key="morning_temperature_high"
+    ),
+)
+
+MORNING_DURATION = NumberEntityDescription(
+    key="morning_duration", translation_key="morning_duration"
 )
 
 
@@ -45,6 +61,7 @@ async def async_setup_entry(
     entities: list[NumberEntity] = [
         HeatingProfileNumber(entry, d) for d in DESCRIPTIONS
     ]
+    entities.append(MorningDurationNumber(entry, MORNING_DURATION))
     if entry.runtime_data.controller is not None:
         entities += [OffsetNumber(entry, d) for d in OFFSET_DESCRIPTIONS]
     async_add_entities(entities)
@@ -68,6 +85,27 @@ class HeatingProfileNumber(HeatingProfileEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Store a new temperature."""
         self._data.async_update(**{self.entity_description.key: value})
+
+
+class MorningDurationNumber(HeatingProfileEntity, NumberEntity):
+    """How long the morning range applies after the day starts (0 = off)."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_device_class = NumberDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_native_min_value = 0
+    _attr_native_max_value = MAX_MORNING_DURATION
+    _attr_native_step = MORNING_DURATION_STEP
+    _attr_mode = NumberMode.BOX
+
+    @property
+    def native_value(self) -> int:
+        """Return the stored duration."""
+        return self._data.morning_duration
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Store a new duration."""
+        self._data.async_update(morning_duration=round(value))
 
 
 class OffsetNumber(ControlEntity, NumberEntity):

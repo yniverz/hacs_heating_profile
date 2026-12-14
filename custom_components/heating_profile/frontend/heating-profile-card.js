@@ -1,6 +1,6 @@
 /*
  * Heating Profile card: a thermostat-style dial for a heating_profile climate
- * entity, plus day/night temperature range and start time controls.
+ * entity, plus day/night/morning temperature range and start time controls.
  *
  * Served and loaded automatically by the heating_profile integration.
  */
@@ -24,8 +24,16 @@ const MODE_COLORS = {
 };
 
 // low = minimum (heating aims for it), high = maximum (cooling aims for it).
+// The morning is the start of the day: its first `duration` minutes (0 = off).
 const PERIODS = {
   day: { icon: "mdi:weather-sunny", label: "Day", low: "day_temp", high: "day_temp_high", start: "day_start" },
+  morning: {
+    icon: "mdi:weather-sunset-up",
+    label: "Morning",
+    low: "morning_temp",
+    high: "morning_temp_high",
+    duration: "morning_duration",
+  },
   night: { icon: "mdi:weather-night", label: "Night", low: "night_temp", high: "night_temp_high", start: "night_start" },
 };
 
@@ -35,7 +43,12 @@ const FIELDS = {
   day_temp_high: "day_temperature_high",
   night_temp: "night_temperature",
   night_temp_high: "night_temperature_high",
+  morning_temp: "morning_temperature",
+  morning_temp_high: "morning_temperature_high",
 };
+
+const MAX_MORNING_MINUTES = 240;
+const MORNING_STEP_MINUTES = 5;
 
 // Which end of the range the dial and the single target follow per mode.
 function activeEnds(mode) {
@@ -118,7 +131,9 @@ const STYLE = `
   .label { flex: 1 1 auto; min-width: 8.5em; }
   .name { color: var(--primary-text-color); font-weight: 500; }
   .starts { display: flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--secondary-text-color); }
-  input[type=time] { font: inherit; color: var(--primary-text-color); background: transparent;
+  input[type=number] { width: 3.6em; }
+  .row.off .limits { opacity: .45; }
+  input[type=time], input[type=number] { font: inherit; color: var(--primary-text-color); background: transparent;
                      border: 1px solid var(--divider-color, rgba(127,127,127,.3)); border-radius: 6px; padding: 2px 4px; }
   .limits { display: flex; flex-direction: column; gap: 2px; flex: none; margin-left: auto; }
   .limit { display: flex; align-items: center; gap: 4px; transition: opacity .2s; }
@@ -219,7 +234,13 @@ class HeatingProfileCard extends HTMLElement {
                 <ha-icon icon="${p.icon}"></ha-icon>
                 <div class="label">
                   <div class="name">${p.label}</div>
-                  <label class="starts">starts <input type="time" data-start="${p.start}"></label>
+                  ${
+                    p.start
+                      ? `<label class="starts">starts <input type="time" data-start="${p.start}"></label>`
+                      : `<label class="starts">first <input type="number" min="0" max="${MAX_MORNING_MINUTES}"
+                           step="${MORNING_STEP_MINUTES}" inputmode="numeric" data-duration="${p.duration}"
+                           aria-label="Morning duration in minutes, 0 = off"> min</label>`
+                  }
                 </div>
                 <div class="limits">
                   ${[
@@ -263,6 +284,14 @@ class HeatingProfileCard extends HTMLElement {
       input.addEventListener("change", () => {
         if (!input.value) return;
         this._callProfile({ [input.dataset.start]: `${input.value}:00` });
+      })
+    );
+    root.querySelectorAll("input[data-duration]").forEach((input) =>
+      input.addEventListener("change", () => {
+        if (input.value === "") return;
+        const minutes = Math.round(Number(input.value) / MORNING_STEP_MINUTES) * MORNING_STEP_MINUTES;
+        if (!Number.isFinite(minutes)) return;
+        this._callProfile({ [input.dataset.duration]: Math.min(MAX_MORNING_MINUTES, Math.max(0, minutes)) });
       })
     );
   }
@@ -349,7 +378,8 @@ class HeatingProfileCard extends HTMLElement {
       btn.setAttribute("aria-pressed", String(active));
     });
 
-    // Day/night rows; the end of the range the mode does not use is dimmed.
+    // Day/morning/night rows; the end of the range the mode does not use is
+    // dimmed, the morning's whole range while it is off (0 minutes).
     root.querySelectorAll(".row").forEach((row) => {
       const info = PERIODS[row.dataset.period];
       row.classList.toggle("active", row.dataset.period === period);
@@ -359,8 +389,15 @@ class HeatingProfileCard extends HTMLElement {
         limit.querySelector(".val").textContent = value == null ? "–" : `${formatTemp(value)} °C`;
         limit.classList.toggle("dim", mode !== "off" && !ends.includes(limit.dataset.end));
       });
-      const input = row.querySelector("input[type=time]");
-      if (this.shadowRoot.activeElement !== input) input.value = hhmm(a[info.start]);
+      if (info.start) {
+        const input = row.querySelector("input[type=time]");
+        if (this.shadowRoot.activeElement !== input) input.value = hhmm(a[info.start]);
+      } else {
+        const input = row.querySelector("input[data-duration]");
+        const minutes = Number(a[info.duration] ?? 0);
+        row.classList.toggle("off", !minutes);
+        if (this.shadowRoot.activeElement !== input) input.value = String(minutes);
+      }
     });
   }
 
@@ -435,7 +472,8 @@ class HeatingProfileCard extends HTMLElement {
     const period = stateObj.attributes.period || stateObj.attributes.preset_mode;
     this._hass.callService("climate", "set_preset_mode", {
       entity_id: this._config.entity,
-      preset_mode: period === "day" ? "night" : "day",
+      // The morning is part of the day.
+      preset_mode: period === "night" ? "day" : "night",
     });
   }
 
@@ -495,7 +533,7 @@ if (!customElements.get(CARD_TYPE)) {
   window.customCards.push({
     type: CARD_TYPE,
     name: "Heating Profile",
-    description: "Thermostat dial with day/night temperature ranges and start times.",
+    description: "Thermostat dial with day/night/morning temperature ranges and start times.",
     preview: true,
     documentationURL: "https://github.com/yniverz/hacs_heating_profile",
   });

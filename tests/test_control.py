@@ -199,6 +199,9 @@ async def test_entities_and_initial_state(hass: HomeAssistant, control) -> None:
         "day_temp_high",
         "night_temp",
         "night_temp_high",
+        "morning_temp",
+        "morning_temp_high",
+        "morning_duration",
         "day_start",
         "night_start",
         "start_day",
@@ -970,6 +973,29 @@ async def test_look_ahead_respects_manual_override(
     await hass.async_block_till_done()
     await advance(hass, freezer, 80)  # 21:32
     assert st(hass, STATUS) == "In range 17.0–24.0 °C – fan only"
+
+
+async def test_look_ahead_preheats_for_the_morning_and_keeps_it(
+    hass: HomeAssistant, local_time, freezer
+) -> None:
+    """Morning 23 °C 06:00-07:00: from 05:30 it counts, and until 07:00."""
+    entry, calls = await setup_control(hass, local_time, freezer, hour=5)
+    entry.runtime_data.profile.async_update(
+        morning_temp=23.0, morning_temp_high=26.0, morning_duration=60
+    )
+    hass.states.async_set(ROOM, "22.0")
+    await advance(hass, freezer, 17)  # 05:29
+    assert st(hass, STATE) == "neutral"
+    await advance(hass, freezer, 1)  # 05:30
+    assert st(hass, STATE) == "heating"
+    assert hass.states.get(STATUS).attributes["look_ahead"] == "morning from 06:00"
+    # 06:40: no look-ahead to the day at 07:00, the morning stays.
+    await advance(hass, freezer, 70)
+    attrs = hass.states.get(STATUS).attributes
+    assert attrs["minimum"] == 23.0
+    assert attrs["look_ahead"] is None
+    await advance(hass, freezer, 20)  # 07:00
+    assert hass.states.get(STATUS).attributes["minimum"] == 21.0
 
 
 # ----- forecast source and storage -----------------------------------------

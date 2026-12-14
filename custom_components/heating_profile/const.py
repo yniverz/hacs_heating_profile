@@ -25,9 +25,17 @@ DEFAULT_NIGHT_TEMP_HIGH = 24.0
 MIN_RANGE = 1.0
 DEFAULT_DAY_START = time(6, 0)
 DEFAULT_NIGHT_START = time(22, 0)
+# Morning: its own range for the first minutes of the day (e.g. a short warm
+# boost after the night). 0 minutes = off; the range starts as a copy of the
+# day range.
+DEFAULT_MORNING_DURATION = 0
+MAX_MORNING_DURATION = 240
+MORNING_DURATION_STEP = 5
 
 PERIOD_DAY = "day"
 PERIOD_NIGHT = "night"
+# Part of the day: the preset stays "day", only the period says "morning".
+PERIOD_MORNING = "morning"
 
 # Values of homeassistant.components.climate.HVACMode, kept as plain strings
 # so the storage layer does not depend on the climate component.
@@ -45,6 +53,9 @@ ATTR_DAY_TEMPERATURE = "day_temperature"
 ATTR_NIGHT_TEMPERATURE = "night_temperature"
 ATTR_DAY_TEMPERATURE_HIGH = "day_temperature_high"
 ATTR_NIGHT_TEMPERATURE_HIGH = "night_temperature_high"
+ATTR_MORNING_TEMPERATURE = "morning_temperature"
+ATTR_MORNING_TEMPERATURE_HIGH = "morning_temperature_high"
+ATTR_MORNING_DURATION = "morning_duration"
 ATTR_DAY_START = "day_start"
 ATTR_NIGHT_START = "night_start"
 

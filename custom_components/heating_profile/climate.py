@@ -37,15 +37,20 @@ from .const import (
     ATTR_DAY_START,
     ATTR_DAY_TEMPERATURE,
     ATTR_DAY_TEMPERATURE_HIGH,
+    ATTR_MORNING_DURATION,
+    ATTR_MORNING_TEMPERATURE,
+    ATTR_MORNING_TEMPERATURE_HIGH,
     ATTR_NIGHT_START,
     ATTR_NIGHT_TEMPERATURE,
     ATTR_NIGHT_TEMPERATURE_HIGH,
     HVAC_MODE_COOL,
     HVAC_MODE_HEAT_COOL,
     HVAC_MODE_OFF,
+    MAX_MORNING_DURATION,
     MAX_TEMP,
     MIN_TEMP,
     PERIOD_DAY,
+    PERIOD_MORNING,
     PERIOD_NIGHT,
     SERVICE_SET_PROFILE,
     TEMP_STEP,
@@ -60,6 +65,11 @@ SET_PROFILE_SCHEMA: dict[vol.Marker, Any] = {
     vol.Optional(ATTR_DAY_TEMPERATURE_HIGH): _TEMPERATURE,
     vol.Optional(ATTR_NIGHT_TEMPERATURE): _TEMPERATURE,
     vol.Optional(ATTR_NIGHT_TEMPERATURE_HIGH): _TEMPERATURE,
+    vol.Optional(ATTR_MORNING_TEMPERATURE): _TEMPERATURE,
+    vol.Optional(ATTR_MORNING_TEMPERATURE_HIGH): _TEMPERATURE,
+    vol.Optional(ATTR_MORNING_DURATION): vol.All(
+        vol.Coerce(int), vol.Range(min=0, max=MAX_MORNING_DURATION)
+    ),
     vol.Optional(ATTR_DAY_START): cv.time,
     vol.Optional(ATTR_NIGHT_START): cv.time,
 }
@@ -184,8 +194,9 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
 
     @property
     def preset_mode(self) -> str:
-        """Return the active period (day/night)."""
-        return self._data.period(dt_util.utcnow())
+        """Return the active period (day/night); the morning is part of the day."""
+        period = self._data.period(dt_util.utcnow())
+        return PERIOD_DAY if period == PERIOD_MORNING else period
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -198,13 +209,16 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
             "day_temp_high": data.day_temp_high,
             "night_temp": data.night_temp,
             "night_temp_high": data.night_temp_high,
+            "morning_temp": data.morning_temp,
+            "morning_temp_high": data.morning_temp_high,
+            "morning_duration": data.morning_duration,
             "day_start": data.day_start.isoformat(),
             "night_start": data.night_start.isoformat(),
             "override": data.override_active(now),
             "next_switch": dt_util.as_local(
                 data.override_until
                 if data.override_active(now) and data.override_until
-                else data.next_switch(now)
+                else data.next_change(now)
             ).isoformat(),
         }
 
@@ -247,7 +261,10 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
         self._data.async_update(hvac_mode=HVAC_MODE_OFF)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        """Force day or night until the next scheduled switch."""
+        """Force day or night until the next scheduled switch.
+
+        Day during the morning ends the morning early.
+        """
         self._data.async_set_period(preset_mode, dt_util.utcnow())
 
     async def async_set_profile(
@@ -256,6 +273,9 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
         day_temperature_high: float | None = None,
         night_temperature: float | None = None,
         night_temperature_high: float | None = None,
+        morning_temperature: float | None = None,
+        morning_temperature_high: float | None = None,
+        morning_duration: int | None = None,
         day_start: time | None = None,
         night_start: time | None = None,
     ) -> None:
@@ -265,6 +285,9 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
             "day_temp_high": day_temperature_high,
             "night_temp": night_temperature,
             "night_temp_high": night_temperature_high,
+            "morning_temp": morning_temperature,
+            "morning_temp_high": morning_temperature_high,
+            "morning_duration": morning_duration,
             "day_start": day_start,
             "night_start": night_start,
         }

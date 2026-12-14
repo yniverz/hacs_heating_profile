@@ -15,6 +15,7 @@ from .const import (
     DEFAULT_DAY_TEMP,
     DEFAULT_DAY_TEMP_HIGH,
     DEFAULT_HVAC_MODE,
+    DEFAULT_MORNING_DURATION,
     DEFAULT_NIGHT_START,
     DEFAULT_NIGHT_TEMP,
     DEFAULT_NIGHT_TEMP_HIGH,
@@ -22,10 +23,12 @@ from .const import (
     HVAC_MODE_OFF,
     HVAC_MODES,
     LEGACY_HVAC_MODES,
+    MAX_MORNING_DURATION,
     MAX_TEMP,
     MIN_RANGE,
     MIN_TEMP,
     PERIOD_DAY,
+    PERIOD_MORNING,
     PERIOD_NIGHT,
     SAVE_DELAY,
     STORAGE_VERSION,
@@ -46,6 +49,27 @@ def is_day(now: time, day_start: time, night_start: time) -> bool:
     if day_start <= night_start:
         return day_start <= now < night_start
     return now >= day_start or now < night_start
+
+
+def _seconds(value: time) -> int:
+    return value.hour * 3600 + value.minute * 60 + value.second
+
+
+def in_morning(now: time, day_start: time, duration_min: int) -> bool:
+    """Return True if `now` is within the first `duration_min` minutes after
+    `day_start` (also across midnight). Only meaningful during the day."""
+    if duration_min <= 0:
+        return False
+    since = (_seconds(now) - _seconds(day_start)) % 86400
+    return since < duration_min * 60
+
+
+def _parse_duration(value: Any) -> int:
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_MORNING_DURATION
+    return min(max(minutes, 0), MAX_MORNING_DURATION)
 
 
 def _parse_time(value: Any, default: time) -> time:
@@ -71,6 +95,7 @@ def _parse_mode(value: Any) -> str | None:
 RANGE_KEYS = {
     PERIOD_DAY: ("day_temp", "day_temp_high"),
     PERIOD_NIGHT: ("night_temp", "night_temp_high"),
+    PERIOD_MORNING: ("morning_temp", "morning_temp_high"),
 }
 
 
@@ -89,6 +114,10 @@ class HeatingProfileData:
         self.night_temp: float = DEFAULT_NIGHT_TEMP
         self.day_temp_high: float = DEFAULT_DAY_TEMP_HIGH
         self.night_temp_high: float = DEFAULT_NIGHT_TEMP_HIGH
+        # Range of the first minutes of the day (morning_duration, 0 = off).
+        self.morning_temp: float = DEFAULT_DAY_TEMP
+        self.morning_temp_high: float = DEFAULT_DAY_TEMP_HIGH
+        self.morning_duration: int = DEFAULT_MORNING_DURATION
         self.day_start: time = DEFAULT_DAY_START
         self.night_start: time = DEFAULT_NIGHT_START
         self.hvac_mode: str = DEFAULT_HVAC_MODE
@@ -109,6 +138,13 @@ class HeatingProfileData:
         self.night_temp_high = _parse_float(
             stored.get("night_temp_high"), DEFAULT_NIGHT_TEMP_HIGH
         )
+        # Profiles from before 0.15.0 have no morning: it starts as a copy of
+        # the day range.
+        self.morning_temp = _parse_float(stored.get("morning_temp"), self.day_temp)
+        self.morning_temp_high = _parse_float(
+            stored.get("morning_temp_high"), self.day_temp_high
+        )
+        self.morning_duration = _parse_duration(stored.get("morning_duration"))
         # Profiles from before 0.4.0 have no maximum; the default may sit
         # below a stored minimum.
         self._keep_min_range(set())
@@ -133,6 +169,9 @@ class HeatingProfileData:
             "night_temp": self.night_temp,
             "day_temp_high": self.day_temp_high,
             "night_temp_high": self.night_temp_high,
+            "morning_temp": self.morning_temp,
+            "morning_temp_high": self.morning_temp_high,
+            "morning_duration": self.morning_duration,
             "day_start": self.day_start.isoformat(),
             "night_start": self.night_start.isoformat(),
             "hvac_mode": self.hvac_mode,
@@ -157,6 +196,7 @@ class HeatingProfileData:
                 raise AttributeError(key)
             setattr(self, key, value)
         self._keep_min_range(set(changes))
+        self.morning_duration = _parse_duration(self.morning_duration)
         if "day_start" in changes or "night_start" in changes:
             # The override was bound to the old schedule.
             self.override_period = self.override_until = None
@@ -165,7 +205,7 @@ class HeatingProfileData:
         self._async_changed()
 
     def _keep_min_range(self, changed: set[str]) -> None:
-        """Keep maximum - minimum >= MIN_RANGE for both periods.
+        """Keep maximum - minimum >= MIN_RANGE for every period.
 
         The value that was just changed wins; the other one is pushed away.
         """
@@ -198,11 +238,17 @@ class HeatingProfileData:
         return remove
 
     def scheduled_period(self, now: datetime) -> str:
-        """Return the period the schedule defines at `now`."""
+        """Return the period the schedule defines at `now`.
+
+        The morning is the start of the day: its first morning_duration
+        minutes (the whole day if that is shorter).
+        """
         local = dt_util.as_local(now).time()
-        if is_day(local, self.day_start, self.night_start):
-            return PERIOD_DAY
-        return PERIOD_NIGHT
+        if not is_day(local, self.day_start, self.night_start):
+            return PERIOD_NIGHT
+        if in_morning(local, self.day_start, self.morning_duration):
+            return PERIOD_MORNING
+        return PERIOD_DAY
 
     def override_active(self, now: datetime) -> bool:
         """Return True if a manual override applies at `now`."""
@@ -213,7 +259,10 @@ class HeatingProfileData:
         )
 
     def period(self, now: datetime) -> str:
-        """Return the effective period at `now`, including overrides."""
+        """Return the effective period at `now`, including overrides.
+
+        day, night or morning; an override is always day or night.
+        """
         if self.override_active(now):
             assert self.override_period is not None
             return self.override_period
@@ -237,25 +286,55 @@ class HeatingProfileData:
         if self.override_active(now) and self.override_until is not None:
             switch = self.override_until
         else:
-            switch = self.next_switch(now)
+            switch = self.next_change(now)
         return switch, self.scheduled_period(switch)
 
-    def next_switch(self, now: datetime) -> datetime:
-        """Return the next time the schedule switches between day and night."""
+    def _next_at(self, now: datetime, start: time) -> datetime:
         local = dt_util.as_local(now)
-        candidates = []
-        for start in (self.day_start, self.night_start):
-            candidate = datetime.combine(local.date(), start, local.tzinfo)
-            if candidate <= local:
-                candidate = datetime.combine(
-                    local.date() + timedelta(days=1), start, local.tzinfo
-                )
-            candidates.append(candidate)
-        return min(candidates)
+        candidate = datetime.combine(local.date(), start, local.tzinfo)
+        if candidate <= local:
+            candidate = datetime.combine(
+                local.date() + timedelta(days=1), start, local.tzinfo
+            )
+        return candidate
+
+    def next_switch(self, now: datetime) -> datetime:
+        """Return the next time the schedule switches between day and night.
+
+        Manual overrides last until then (the end of the morning doesn't
+        count: forcing day in the morning skips the rest of it).
+        """
+        return min(
+            self._next_at(now, start) for start in (self.day_start, self.night_start)
+        )
+
+    def next_change(self, now: datetime) -> datetime:
+        """Return the next time the scheduled period changes, morning end included."""
+        switch = self.next_switch(now)
+        if self.morning_duration <= 0:
+            return switch
+        end = (
+            datetime.combine(datetime.min, self.day_start)
+            + timedelta(minutes=self.morning_duration)
+        ).time()
+        morning_end = self._next_at(now, end)
+        # Only if the morning really ends into day then (not when the day
+        # is shorter than the morning).
+        if (
+            morning_end < switch
+            and self.scheduled_period(morning_end - timedelta(seconds=1))
+            == PERIOD_MORNING
+            and self.scheduled_period(morning_end) == PERIOD_DAY
+        ):
+            return morning_end
+        return switch
 
     @callback
     def async_set_period(self, period: str, now: datetime) -> None:
-        """Force a period until the next scheduled switch."""
+        """Force day or night until the next day/night switch.
+
+        Day in the morning ends the morning early.
+        """
         if period == self.scheduled_period(now):
             self.override_period = self.override_until = None
         else:

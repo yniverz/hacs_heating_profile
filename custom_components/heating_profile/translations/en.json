@@ -36,6 +36,15 @@
       "night_temperature_high": {
         "name": "Night maximum"
       },
+      "morning_temperature": {
+        "name": "Morning minimum"
+      },
+      "morning_temperature_high": {
+        "name": "Morning maximum"
+      },
+      "morning_duration": {
+        "name": "Morning duration"
+      },
       "offset_heat": {
         "name": "Heating offset"
       },
@@ -119,7 +128,7 @@
   "services": {
     "set_profile": {
       "name": "Set profile",
-      "description": "Changes the day/night temperature ranges and start times of a heating profile.",
+      "description": "Changes the day/night/morning temperature ranges, the morning duration and the start times of a heating profile.",
       "fields": {
         "day_temperature": {
           "name": "Day minimum",
@@ -136,6 +145,18 @@
         "night_temperature_high": {
           "name": "Night maximum",
           "description": "Highest temperature during the night; cooling aims for it."
+        },
+        "morning_temperature": {
+          "name": "Morning minimum",
+          "description": "Lowest temperature in the first minutes of the day (morning duration); heating aims for it."
+        },
+        "morning_temperature_high": {
+          "name": "Morning maximum",
+          "description": "Highest temperature in the first minutes of the day; cooling aims for it."
+        },
+        "morning_duration": {
+          "name": "Morning duration",
+          "description": "Minutes after the day starts that use the morning range; 0 switches the morning off."
         },
         "day_start": {
           "name": "Day starts",

@@ -26,6 +26,15 @@
       "night_temperature_high": {
         "default": "mdi:thermometer-chevron-up"
       },
+      "morning_temperature": {
+        "default": "mdi:weather-sunset-up"
+      },
+      "morning_temperature_high": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "morning_duration": {
+        "default": "mdi:timer-sand"
+      },
       "offset_heat": {
         "default": "mdi:thermometer-plus"
       },

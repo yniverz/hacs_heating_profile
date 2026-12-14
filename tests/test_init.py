@@ -53,6 +53,9 @@ DAY_TEMP = "number.living_room_day_minimum"
 DAY_MAX = "number.living_room_day_maximum"
 NIGHT_TEMP = "number.living_room_night_minimum"
 NIGHT_MAX = "number.living_room_night_maximum"
+MORNING_TEMP = "number.living_room_morning_minimum"
+MORNING_MAX = "number.living_room_morning_maximum"
+MORNING_DURATION = "number.living_room_morning_duration"
 DAY_START = "time.living_room_day_starts"
 NIGHT_START = "time.living_room_night_starts"
 START_DAY = "button.living_room_start_day_now"
@@ -91,7 +94,7 @@ async def tick(hass: HomeAssistant, local_time, hour: int, minute: int = 0) -> N
 
 
 async def test_device_and_entities(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    """One device: a climate entity plus six configuration entities."""
+    """One device: a climate entity plus nine configuration entities."""
     device_reg = dr.async_get(hass)
     devices = dr.async_entries_for_config_entry(device_reg, entry.entry_id)
     assert len(devices) == 1
@@ -112,6 +115,9 @@ async def test_device_and_entities(hass: HomeAssistant, entry: MockConfigEntry) 
         DAY_MAX,
         NIGHT_TEMP,
         NIGHT_MAX,
+        MORNING_TEMP,
+        MORNING_MAX,
+        MORNING_DURATION,
         DAY_START,
         NIGHT_START,
         START_DAY,
@@ -122,7 +128,17 @@ async def test_device_and_entities(hass: HomeAssistant, entry: MockConfigEntry) 
     assert entities[START_NIGHT].unique_id == f"{entry.entry_id}_start_night"
     assert entities[CLIMATE].unique_id == f"{entry.entry_id}_climate"
     assert entities[CLIMATE].entity_category is None
-    for entity_id in (DAY_TEMP, DAY_MAX, NIGHT_TEMP, NIGHT_MAX, DAY_START, NIGHT_START):
+    for entity_id in (
+        DAY_TEMP,
+        DAY_MAX,
+        NIGHT_TEMP,
+        NIGHT_MAX,
+        MORNING_TEMP,
+        MORNING_MAX,
+        MORNING_DURATION,
+        DAY_START,
+        NIGHT_START,
+    ):
         assert entities[entity_id].entity_category is EntityCategory.CONFIG
     # The minimum keeps the unique ID it had before ranges existed.
     assert entities[DAY_TEMP].unique_id == f"{entry.entry_id}_day_temp"
@@ -141,6 +157,16 @@ async def test_device_and_entities(hass: HomeAssistant, entry: MockConfigEntry) 
     assert day.attributes["step"] == 0.5
     assert day.attributes[ATTR_UNIT_OF_MEASUREMENT] == "°C"
     assert day.attributes["device_class"] == "temperature"
+
+    # The morning is off and starts as a copy of the day range.
+    assert hass.states.get(MORNING_TEMP).state == "21.0"
+    assert hass.states.get(MORNING_MAX).state == "25.0"
+    duration = hass.states.get(MORNING_DURATION)
+    assert duration.state == "0"
+    assert duration.attributes["min"] == 0
+    assert duration.attributes["max"] == 240
+    assert duration.attributes["step"] == 5
+    assert duration.attributes[ATTR_UNIT_OF_MEASUREMENT] == "min"
 
 
 async def test_climate_defaults(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -174,6 +200,9 @@ async def test_climate_defaults(hass: HomeAssistant, entry: MockConfigEntry) -> 
     assert attrs["day_temp_high"] == 25.0
     assert attrs["night_temp"] == 17.0
     assert attrs["night_temp_high"] == 24.0
+    assert attrs["morning_temp"] == 21.0
+    assert attrs["morning_temp_high"] == 25.0
+    assert attrs["morning_duration"] == 0
     assert attrs["day_start"] == "06:00:00"
     assert attrs["night_start"] == "22:00:00"
     assert attrs["override"] is False
@@ -343,11 +372,17 @@ async def test_set_profile_action(hass: HomeAssistant, entry: MockConfigEntry) -
             "day_temperature_high": 26,
             "night_temperature": 18,
             "night_temperature_high": 23.5,
+            "morning_temperature": 23,
+            "morning_temperature_high": 27,
+            "morning_duration": 45,
             "day_start": "05:30",
             "night_start": "23:00:00",
         },
         blocking=True,
     )
+    assert hass.states.get(MORNING_TEMP).state == "23.0"
+    assert hass.states.get(MORNING_MAX).state == "27.0"
+    assert hass.states.get(MORNING_DURATION).state == "45"
     assert hass.states.get(DAY_TEMP).state == "20.5"
     assert hass.states.get(DAY_MAX).state == "26.0"
     assert hass.states.get(NIGHT_TEMP).state == "18.0"
@@ -517,6 +552,8 @@ async def test_persistence_after_reload(
     await set_number(hass, NIGHT_MAX, 22)
     await set_time(hass, DAY_START, "05:45")
     await set_time(hass, NIGHT_START, "23:30")
+    await set_number(hass, MORNING_TEMP, 24)
+    await set_number(hass, MORNING_DURATION, 60)
     await climate_call(hass, SERVICE_SET_HVAC_MODE, **{ATTR_HVAC_MODE: "heat_cool"})
     await climate_call(hass, SERVICE_SET_PRESET_MODE, **{ATTR_PRESET_MODE: "night"})
 
@@ -531,6 +568,9 @@ async def test_persistence_after_reload(
     assert stored["day_temp_high"] == 25.0
     assert stored["day_start"] == "05:45:00"
     assert stored["night_start"] == "23:30:00"
+    assert stored["morning_temp"] == 24.0
+    assert stored["morning_temp_high"] == 25.0
+    assert stored["morning_duration"] == 60
     assert stored["hvac_mode"] == "heat_cool"
     assert stored["override_period"] == "night"
     assert stored["override_until"].startswith("2026-01-15T23:30:00")
@@ -543,6 +583,8 @@ async def test_persistence_after_reload(
     assert hass.states.get(DAY_TEMP).state == "23.0"
     assert hass.states.get(DAY_START).state == "05:45:00"
     assert hass.states.get(NIGHT_START).state == "23:30:00"
+    assert hass.states.get(MORNING_TEMP).state == "24.0"
+    assert hass.states.get(MORNING_DURATION).state == "60"
 
 
 async def test_delayed_save(
@@ -625,6 +667,10 @@ async def test_storage_from_0_3_0(hass: HomeAssistant, hass_storage) -> None:
     # The default night maximum (24) would be below the stored minimum.
     assert hass.states.get(NIGHT_TEMP).state == "24.5"
     assert hass.states.get(NIGHT_MAX).state == "25.5"
+    # No morning yet: off, with the day range.
+    assert hass.states.get(MORNING_DURATION).state == "0"
+    assert hass.states.get(MORNING_TEMP).state == "21.0"
+    assert hass.states.get(MORNING_MAX).state == "25.0"
 
 
 async def test_old_sensor_is_removed(hass: HomeAssistant) -> None:
@@ -725,3 +771,193 @@ async def test_start_day_and_night_buttons(
     attrs = hass.states.get(CLIMATE).attributes
     assert attrs[ATTR_PRESET_MODE] == "night"
     assert attrs["next_switch"].startswith("2026-01-15T22:00:00")
+
+
+# ----- morning --------------------------------------------------------------
+
+
+async def enable_morning(hass: HomeAssistant, minutes: int = 60) -> None:
+    """Morning boost: 23-26 °C for the first `minutes` of the day."""
+    await set_number(hass, MORNING_TEMP, 23)
+    await set_number(hass, MORNING_MAX, 26)
+    await set_number(hass, MORNING_DURATION, minutes)
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "period", "preset", "temp", "next_switch"),
+    [
+        (5, 59, "night", "night", 17.0, "06:00"),
+        (6, 0, "morning", "day", 23.0, "07:00"),
+        (6, 59, "morning", "day", 23.0, "07:00"),
+        (7, 0, "day", "day", 21.0, "22:00"),
+        (21, 59, "day", "day", 21.0, "22:00"),
+        (22, 0, "night", "night", 17.0, "06:00"),
+    ],
+)
+async def test_morning_period(
+    hass: HomeAssistant,
+    local_time,
+    entry: MockConfigEntry,
+    hour: int,
+    minute: int,
+    period: str,
+    preset: str,
+    temp: float,
+    next_switch: str,
+) -> None:
+    """The first hour of the day uses the morning range; the preset says day."""
+    await enable_morning(hass)
+    local_time(hour, minute)
+    await async_update_entity(hass, CLIMATE)
+
+    attrs = hass.states.get(CLIMATE).attributes
+    assert attrs["period"] == period
+    assert attrs[ATTR_PRESET_MODE] == preset
+    assert attrs[ATTR_TEMPERATURE] == temp
+    assert attrs["next_switch"][11:16] == next_switch
+
+
+async def test_morning_off_changes_nothing(
+    hass: HomeAssistant, local_time, entry: MockConfigEntry
+) -> None:
+    """With duration 0 the morning range is never used."""
+    await set_number(hass, MORNING_TEMP, 23)
+    local_time(6)
+    await async_update_entity(hass, CLIMATE)
+    attrs = hass.states.get(CLIMATE).attributes
+    assert attrs["period"] == "day"
+    assert attrs[ATTR_TEMPERATURE] == 21.0
+    assert attrs["next_switch"].startswith("2026-01-15T22:00:00")
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "period"),
+    [
+        (19, 59, "night"),
+        (20, 0, "morning"),
+        (20, 59, "morning"),
+        (21, 0, "day"),
+        (3, 59, "day"),
+        (4, 0, "night"),
+    ],
+)
+async def test_morning_with_day_crossing_midnight(
+    hass: HomeAssistant,
+    local_time,
+    entry: MockConfigEntry,
+    hour: int,
+    minute: int,
+    period: str,
+) -> None:
+    """Day 20:00-04:00: the morning is 20:00-21:00."""
+    await set_time(hass, DAY_START, "20:00")
+    await set_time(hass, NIGHT_START, "04:00")
+    await enable_morning(hass)
+    local_time(hour, minute)
+    await async_update_entity(hass, CLIMATE)
+    assert hass.states.get(CLIMATE).attributes["period"] == period
+
+
+async def test_morning_longer_than_the_day(
+    hass: HomeAssistant, local_time, entry: MockConfigEntry
+) -> None:
+    """Day 06:00-06:30 with a 60-min morning: morning until the night."""
+    await set_time(hass, NIGHT_START, "06:30")
+    await enable_morning(hass)
+    local_time(6, 15)
+    await async_update_entity(hass, CLIMATE)
+    attrs = hass.states.get(CLIMATE).attributes
+    assert attrs["period"] == "morning"
+    assert attrs["next_switch"].startswith("2026-01-15T06:30:00")
+    local_time(6, 30)
+    await async_update_entity(hass, CLIMATE)
+    assert hass.states.get(CLIMATE).attributes["period"] == "night"
+
+
+async def test_morning_minute_tick(
+    hass: HomeAssistant, local_time, entry: MockConfigEntry
+) -> None:
+    """The end of the morning is picked up by the minute tick."""
+    await set_time(hass, DAY_START, "12:30")
+    await enable_morning(hass)
+    await tick(hass, local_time, 12, 29)
+    assert hass.states.get(CLIMATE).attributes["period"] == "night"
+    await tick(hass, local_time, 12, 30)
+    assert hass.states.get(CLIMATE).attributes["period"] == "morning"
+    await tick(hass, local_time, 13, 29)
+    assert hass.states.get(CLIMATE).attributes["period"] == "morning"
+    await tick(hass, local_time, 13, 30)
+    attrs = hass.states.get(CLIMATE).attributes
+    assert attrs["period"] == "day"
+    assert attrs[ATTR_TEMPERATURE] == 21.0
+
+
+async def test_morning_targets_edit_the_morning_range(
+    hass: HomeAssistant, local_time, entry: MockConfigEntry
+) -> None:
+    """Changing the target during the morning changes the morning range."""
+    await enable_morning(hass)
+    local_time(6, 10)
+    await async_update_entity(hass, CLIMATE)
+    await climate_call(hass, SERVICE_SET_TEMPERATURE, **{ATTR_TEMPERATURE: 23.5})
+    assert hass.states.get(MORNING_TEMP).state == "23.5"
+    assert hass.states.get(DAY_TEMP).state == "21.0"
+
+
+async def test_start_day_skips_the_morning(
+    hass: HomeAssistant, local_time, entry: MockConfigEntry
+) -> None:
+    """Start day now in the morning: day until the night starts."""
+    await enable_morning(hass)
+    local_time(6, 10)
+    await async_update_entity(hass, CLIMATE)
+
+    await press(hass, START_DAY)
+    attrs = hass.states.get(CLIMATE).attributes
+    assert attrs["period"] == "day"
+    assert attrs[ATTR_TEMPERATURE] == 21.0
+    assert attrs["override"] is True
+    assert attrs["next_switch"].startswith("2026-01-15T22:00:00")
+
+    # The day preset again (it showed day all along) changes nothing more.
+    await climate_call(hass, SERVICE_SET_PRESET_MODE, **{ATTR_PRESET_MODE: "day"})
+    assert hass.states.get(CLIMATE).attributes["period"] == "day"
+
+    # Night in the morning is night, until the night starts anyway.
+    await press(hass, START_NIGHT)
+    attrs = hass.states.get(CLIMATE).attributes
+    assert attrs["period"] == "night"
+    assert attrs[ATTR_TEMPERATURE] == 17.0
+    assert attrs["next_switch"].startswith("2026-01-15T22:00:00")
+
+
+async def test_early_day_then_morning(
+    hass: HomeAssistant, local_time, entry: MockConfigEntry
+) -> None:
+    """Day started early at 05:00: at 06:00 the scheduled morning follows."""
+    await enable_morning(hass)
+    local_time(5)
+    await async_update_entity(hass, CLIMATE)
+    await press(hass, START_DAY)
+    assert hass.states.get(CLIMATE).attributes["period"] == "day"
+    local_time(6)
+    await async_update_entity(hass, CLIMATE)
+    attrs = hass.states.get(CLIMATE).attributes
+    assert attrs["period"] == "morning"
+    assert attrs["override"] is False
+
+
+async def test_upcoming_includes_the_morning(
+    hass: HomeAssistant, local_time, entry: MockConfigEntry
+) -> None:
+    """At night the next period is the morning; in it, the day."""
+    await enable_morning(hass)
+    profile = entry.runtime_data.profile
+    local_time(5)
+    switch, period = profile.upcoming(dt_util.utcnow())
+    assert dt_util.as_local(switch).hour == 6 and period == "morning"
+    local_time(6, 30)
+    switch, period = profile.upcoming(dt_util.utcnow())
+    assert dt_util.as_local(switch).hour == 7 and period == "day"
+    # Manual overrides still last until the next day/night switch.
+    assert dt_util.as_local(profile.next_switch(dt_util.utcnow())).hour == 22
