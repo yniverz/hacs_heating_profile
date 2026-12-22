@@ -20,6 +20,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements_test.txt
       - name: Install dependencies
-        run: pip install -r requirements_test.txt
+        # The Bluetooth library is only a loose dependency of the test package;
+        # take the version this Home Assistant release pins.
+        run: |
+          pip install -r requirements_test.txt
+          pip install habluetooth -c "$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
       - name: Run tests
         run: pytest
