@@ -202,6 +202,8 @@ async def test_entities_and_initial_state(hass: HomeAssistant, control) -> None:
         "morning_temp",
         "morning_temp_high",
         "morning_duration",
+        "holiday",
+        "holiday_temp",
         "day_start",
         "night_start",
         "start_day",
@@ -1698,3 +1700,120 @@ async def test_own_change_ends_the_minimum_rest(
     await hass.async_block_till_done()
     assert c.state.phase == "run"
     assert ("set_hvac_mode", {"hvac_mode": "heat"}) in sent(calls)
+
+
+async def set_holiday(hass: HomeAssistant, entry: MockConfigEntry, on: bool) -> None:
+    entry.runtime_data.profile.async_update(holiday=on)
+    await hass.async_block_till_done()
+
+
+async def test_holiday_mode_switches_the_fan_off_and_heats_to_16(
+    hass: HomeAssistant, freezer, control
+) -> None:
+    """AC off instead of fan only, no cooling, heat at the holiday minimum."""
+    entry, calls = control
+    await set_holiday(hass, entry, True)
+    assert sent(calls) == [("set_hvac_mode", {"hvac_mode": "off"})]
+    set_ac(hass, "off")
+    assert st(hass, STATUS) == "Holiday: in range ≥ 16.0 °C – AC off"
+    # Far above and well below the profile's range: nothing happens.
+    for room in ("29.0", "18.0"):
+        hass.states.async_set(ROOM, room)
+        await advance(hass, freezer, 40)
+        assert st(hass, STATE) == "neutral"
+    assert sent(calls) == []
+    hass.states.async_set(ROOM, "16.0")
+    await advance(hass, freezer, 12)
+    assert st(hass, STATE) == "heating"
+    assert st(hass, STATUS) == "Holiday: heating mode – holding 16.3 °C"
+    assert sent(calls)[:2] == [
+        ("set_hvac_mode", {"hvac_mode": "heat"}),
+        ("set_temperature", {"temperature": 18.5}),  # 16.3 + 2 -> 18.5
+    ]
+
+
+async def test_holiday_mode_ends_a_running_mode_and_comes_back(
+    hass: HomeAssistant, freezer, control
+) -> None:
+    """Heating for the profile stops at once; so does the holiday afterwards."""
+    entry, calls = control
+    await start_heating(hass, freezer, calls)
+    await set_holiday(hass, entry, True)
+    assert st(hass, STATE) == "neutral"
+    assert sent(calls) == [("set_hvac_mode", {"hvac_mode": "off"})]
+    set_ac(hass, "off")
+    await set_holiday(hass, entry, False)
+    assert st(hass, STATE) == "heating"
+    assert ("set_hvac_mode", {"hvac_mode": "heat"}) in sent(calls)
+
+
+async def test_holiday_mode_ends_cooling(hass: HomeAssistant, freezer, control) -> None:
+    """Cooling stops when holiday mode starts."""
+    entry, calls = control
+    hass.states.async_set(ROOM, "25.0")
+    await advance(hass, freezer, 12)
+    assert st(hass, STATE) == "cooling"
+    sent(calls)
+    await set_holiday(hass, entry, True)
+    assert st(hass, STATE) == "neutral"
+    assert sent(calls) == [("set_hvac_mode", {"hvac_mode": "off"})]
+
+
+@pytest.mark.parametrize("rest_fan", [True, False])
+async def test_holiday_mode_rests_with_the_ac_off(
+    hass: HomeAssistant, local_time, freezer, rest_fan: bool
+) -> None:
+    """The anti short cycle rests with the AC off, whatever the options say
+    (the rest setpoint of 17 °C would heat past the holiday minimum)."""
+    entry, calls = await setup_control(
+        hass, local_time, freezer, {**OPTIONS, "cycle_rest_fan": rest_fan}
+    )
+    await controller(entry).async_set_anti_short_cycle(True)
+    await set_holiday(hass, entry, True)
+    set_ac(hass, "off")
+    hass.states.async_set(ROOM, "16.0")
+    await advance(hass, freezer, 12)
+    assert controller(entry).state.phase == "run"
+    # The AC shows what it was sent (else it would count as a manual change).
+    command = controller(entry).state.last_command
+    set_ac(hass, "heat", command["temp"], command["fan"])
+    sent(calls)
+    hass.states.async_set(ROOM, "16.9")
+    await advance(hass, freezer, 26)
+    assert controller(entry).state.phase == "rest"
+    assert ("set_hvac_mode", {"hvac_mode": "off"}) in sent(calls)
+    assert controller(entry).state.last_command["mode"] == "off"
+    assert st(hass, STATUS).startswith(
+        "Holiday: heating – resting with AC off, runs again at 16.1 °C"
+    )
+
+
+async def test_holiday_mode_with_the_profile_off(
+    hass: HomeAssistant, freezer, control
+) -> None:
+    """Off stays off, even below the holiday minimum, and the status says so."""
+    entry, calls = control
+    await set_profile_mode(hass, entry, "off")
+    set_ac(hass, "off")
+    sent(calls)
+    await set_holiday(hass, entry, True)
+    hass.states.async_set(ROOM, "12.0")
+    await advance(hass, freezer, 12)
+    assert (
+        st(hass, STATUS) == "Profile off – AC off, not heating in holiday mode either"
+    )
+    assert sent(calls) == []
+
+
+async def test_holiday_mode_has_no_look_ahead(
+    hass: HomeAssistant, local_time, freezer
+) -> None:
+    """Nothing pre-heats for the day while on holiday."""
+    entry, calls = await setup_control(hass, local_time, freezer, hour=5)
+    await set_holiday(hass, entry, True)
+    set_ac(hass, "off")
+    sent(calls)
+    hass.states.async_set(ROOM, "18.0")
+    await advance(hass, freezer, 60)
+    assert st(hass, STATE) == "neutral"
+    assert sent(calls) == []

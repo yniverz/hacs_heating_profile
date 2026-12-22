@@ -40,6 +40,9 @@
       },
       "offset_cool": {
         "default": "mdi:thermometer-minus"
+      },
+      "holiday_temperature": {
+        "default": "mdi:bag-suitcase"
       }
     },
     "time": {
@@ -51,6 +54,12 @@
       }
     },
     "switch": {
+      "holiday": {
+        "default": "mdi:bag-suitcase",
+        "state": {
+          "off": "mdi:bag-suitcase-off"
+        }
+      },
       "control": {
         "default": "mdi:robot",
         "state": {

@@ -8,7 +8,8 @@ A virtual thermostat per room: one device with a **climate entity** that holds
 a day and a night **temperature range** (minimum and maximum), the times when
 day and night start, and a Heat / Cool / Auto (range) / Off mode. An optional
 **morning** range applies in the first minutes of the day, e.g. a short warm
-boost after the night. It comes with its own **dashboard card**.
+boost after the night. A **holiday mode** switch replaces all of that with one
+low minimum while you're away. It comes with its own **dashboard card**.
 
 On its own it only stores the values (they survive restarts) and shows the
 range that applies right now, so your automations can drive thermostats or
@@ -60,6 +61,9 @@ The card shows:
 - **A Day / Night badge**. Tap it to switch to the other period until the next
   scheduled switch ("Manual until 22:00").
 - **Heat, Cool, Auto (range) and Off** buttons.
+- **A suitcase button** (top right) for [holiday mode](#holiday-mode). While it
+  is on, the dial shows the holiday minimum (− / + change it), only Heat and
+  Off are offered, and the rows below are dimmed.
 - **Day, Morning and Night rows**, each with its minimum and maximum (− / +);
   Day and Night with their start time, Morning with its duration in minutes
   (0 = off, the row is dimmed). The end of the range the current mode doesn't
@@ -87,6 +91,8 @@ Entity IDs come from the name; for a profile called `Living room`:
 | `number.living_room_morning_minimum` | day minimum | configuration, 5–30 °C, step 0.5 |
 | `number.living_room_morning_maximum` | day maximum | configuration, 5–30 °C, step 0.5 |
 | `number.living_room_morning_duration` | 0 min | configuration, 0–240 min, step 5; 0 = no morning |
+| `number.living_room_holiday_minimum` | 16.0 °C | configuration, 5–30 °C, step 0.5 |
+| `switch.living_room_holiday_mode` | off | see [Holiday mode](#holiday-mode) |
 | `time.living_room_day_starts` | 06:00 | configuration |
 | `time.living_room_night_starts` | 22:00 | configuration |
 | `button.living_room_start_day_now` | | day from now until the next scheduled switch (see below) |
@@ -122,7 +128,43 @@ the morning range starts as a copy of the day range.
   morning while it is on; use `to: [morning, day]` or the preset for the start
   of the day.
 
-The nine settings entities are **configuration entities**. They appear under
+### Holiday mode
+
+While `switch.living_room_holiday_mode` is on, the profile only heats, to the
+*Holiday minimum* (16 °C) around the clock: no day, morning or night range, and
+never cooling. Your temperatures, times and mode stay stored and apply again
+when you switch it off. It survives restarts.
+
+- The climate entity shows `heat` with the holiday minimum as its target, so
+  automations that follow it need no change. Changing the target changes the
+  holiday minimum. Only `heat` and `off` are available.
+- **Off stays off:** a profile that is off doesn't heat in holiday mode either.
+- With a [climate control](#climate-control), the control works as usual (start
+  and hold margins, waiting for sun or warmth, protection, learned offset, anti
+  short cycle) with these differences: the AC is **switched off** instead of
+  running *Mode while neutral* (fan only), also in the rests of the anti short
+  cycle, whatever *Rest with fan only* says; there is no look-ahead and no *Fan
+  after heating/cooling*. "Warm outside" is measured from the holiday minimum +
+  1 °C. Switching it on ends a running heat or cool mode at once if the room is
+  warm enough.
+- `period`, the preset and `next_switch` keep following the schedule.
+
+It is one switch per profile. For the whole home, put them in a group, and
+switch it off some hours before you're back, e.g. with an automation:
+
+```yaml
+automation:
+  - alias: "Back from holiday"
+    triggers:
+      - trigger: time
+        at: input_datetime.holiday_ends   # date and time
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.living_room_holiday_mode
+```
+
+The ten settings entities are **configuration entities**. They appear under
 the device's *Configuration* section and are left out of auto-generated
 dashboards, but automations can still use them.
 
@@ -171,6 +213,7 @@ dashboards, but automations can still use them.
 | `morning_duration` | `60` | minutes of the morning, `0` = off |
 | `day_start` | `06:00:00` | |
 | `night_start` | `22:00:00` | |
+| `holiday` / `holiday_temp` | `false` / `16.0` | holiday mode, and its minimum |
 | `override` | `false` | `true` while a manual day/night override is active |
 | `next_switch` | `2026-01-15T22:00:00+01:00` | when the period changes next (also the end of the morning) |
 
@@ -195,6 +238,8 @@ data:
   morning_duration: 60         # minutes, 0 = off
   day_start: "06:30"
   night_start: "22:30"
+  holiday: false               # holiday mode on/off
+  holiday_temperature: 16      # holiday minimum
 ```
 
 The configuration entities work too: `number.set_value` and `time.set_value`.
@@ -439,6 +484,12 @@ For a profile called `Living room`:
 | diagnostic sensors (disabled by default) | room average, room trend, forecast outside minimum/maximum and radiation for the next waiting window, AC setpoint, waiting until, paused until |
 
 ## Upgrading
+
+### From 0.15.x
+
+New switch *Holiday mode* and setting *Holiday minimum* per profile (see
+[Holiday mode](#holiday-mode)). It is off, so nothing changes by itself. Reload
+the browser page for the card's new button.
 
 ### From 0.14.x
 

@@ -50,6 +50,9 @@
       },
       "offset_cool": {
         "name": "Cooling offset"
+      },
+      "holiday_temperature": {
+        "name": "Holiday minimum"
       }
     },
     "time": {
@@ -61,6 +64,9 @@
       }
     },
     "switch": {
+      "holiday": {
+        "name": "Holiday mode"
+      },
       "control": {
         "name": "Climate control"
       },
@@ -128,7 +134,7 @@
   "services": {
     "set_profile": {
       "name": "Set profile",
-      "description": "Changes the day/night/morning temperature ranges, the morning duration and the start times of a heating profile.",
+      "description": "Changes the day/night/morning temperature ranges, the morning duration, the start times and holiday mode of a heating profile.",
       "fields": {
         "day_temperature": {
           "name": "Day minimum",
@@ -165,6 +171,14 @@
         "night_start": {
           "name": "Night starts",
           "description": "Time the night period begins."
+        },
+        "holiday": {
+          "name": "Holiday mode",
+          "description": "On: only heat, to the holiday minimum around the clock, and never cool. Off: back to the profile."
+        },
+        "holiday_temperature": {
+          "name": "Holiday minimum",
+          "description": "Lowest temperature in holiday mode; heating aims for it."
         }
       }
     }

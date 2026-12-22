@@ -58,6 +58,8 @@ MORNING_MAX = "number.living_room_morning_maximum"
 MORNING_DURATION = "number.living_room_morning_duration"
 DAY_START = "time.living_room_day_starts"
 NIGHT_START = "time.living_room_night_starts"
+HOLIDAY = "switch.living_room_holiday_mode"
+HOLIDAY_TEMP = "number.living_room_holiday_minimum"
 START_DAY = "button.living_room_start_day_now"
 START_NIGHT = "button.living_room_start_night_now"
 
@@ -94,7 +96,7 @@ async def tick(hass: HomeAssistant, local_time, hour: int, minute: int = 0) -> N
 
 
 async def test_device_and_entities(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    """One device: a climate entity plus nine configuration entities."""
+    """One device: climate, holiday mode, buttons and configuration entities."""
     device_reg = dr.async_get(hass)
     devices = dr.async_entries_for_config_entry(device_reg, entry.entry_id)
     assert len(devices) == 1
@@ -118,6 +120,8 @@ async def test_device_and_entities(hass: HomeAssistant, entry: MockConfigEntry) 
         MORNING_TEMP,
         MORNING_MAX,
         MORNING_DURATION,
+        HOLIDAY,
+        HOLIDAY_TEMP,
         DAY_START,
         NIGHT_START,
         START_DAY,
@@ -961,3 +965,106 @@ async def test_upcoming_includes_the_morning(
     assert dt_util.as_local(switch).hour == 7 and period == "day"
     # Manual overrides still last until the next day/night switch.
     assert dt_util.as_local(profile.next_switch(dt_util.utcnow())).hour == 22
+
+
+async def set_holiday(hass: HomeAssistant, on: bool) -> None:
+    await hass.services.async_call(
+        "switch",
+        "turn_on" if on else "turn_off",
+        {ATTR_ENTITY_ID: HOLIDAY},
+        blocking=True,
+    )
+
+
+async def test_holiday_mode_replaces_the_profile(
+    hass: HomeAssistant, entry: MockConfigEntry, local_time
+) -> None:
+    """Heat to 16 °C day and night; afterwards everything is as before."""
+    await climate_call(hass, SERVICE_SET_HVAC_MODE, hvac_mode=HVACMode.HEAT_COOL)
+    before = hass.states.get(CLIMATE)
+    assert before.attributes["holiday"] is False
+    assert hass.states.get(HOLIDAY).state == "off"
+    assert hass.states.get(HOLIDAY_TEMP).state == "16.0"
+
+    await set_holiday(hass, True)
+    for hour in (12, 23):
+        await tick(hass, local_time, hour)
+        state = hass.states.get(CLIMATE)
+        assert state.state == HVACMode.HEAT
+        assert state.attributes[ATTR_TEMPERATURE] == 16.0
+        assert state.attributes[ATTR_TARGET_TEMP_LOW] is None
+        assert state.attributes["hvac_modes"] == [HVACMode.HEAT, HVACMode.OFF]
+        assert state.attributes["holiday"] is True
+        assert state.attributes["day_temp"] == 21.0  # stored, not in use
+
+    await tick(hass, local_time, 12)
+    await set_holiday(hass, False)
+    assert hass.states.get(CLIMATE).attributes == before.attributes
+    assert hass.states.get(CLIMATE).state == HVACMode.HEAT_COOL
+
+
+async def test_holiday_targets_edit_the_holiday_minimum(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """Target changes don't touch the profile's own temperatures."""
+    data = entry.runtime_data.profile
+    await set_holiday(hass, True)
+    await climate_call(hass, SERVICE_SET_TEMPERATURE, temperature=15.5)
+    assert hass.states.get(HOLIDAY_TEMP).state == "15.5"
+    await set_number(hass, HOLIDAY_TEMP, 17)
+    assert hass.states.get(CLIMATE).attributes[ATTR_TEMPERATURE] == 17.0
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_PROFILE,
+        {ATTR_ENTITY_ID: CLIMATE, "holiday_temperature": 14, "holiday": False},
+        blocking=True,
+    )
+    assert (data.holiday, data.holiday_temp) == (False, 14.0)
+    assert (data.day_temp, data.day_temp_high) == (21.0, 25.0)
+
+
+async def test_holiday_mode_keeps_the_stored_mode(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """Off works in holiday mode, cool doesn't, and the old mode comes back."""
+    await climate_call(hass, SERVICE_SET_HVAC_MODE, hvac_mode=HVACMode.COOL)
+    await set_holiday(hass, True)
+    assert hass.states.get(CLIMATE).state == HVACMode.HEAT
+    for service, data in (
+        (SERVICE_SET_HVAC_MODE, {}),
+        (SERVICE_SET_TEMPERATURE, {ATTR_TEMPERATURE: 20}),
+    ):
+        with pytest.raises(ServiceValidationError):
+            await climate_call(hass, service, hvac_mode=HVACMode.COOL, **data)
+    assert hass.states.get(HOLIDAY_TEMP).state == "16.0"
+    await climate_call(hass, SERVICE_SET_HVAC_MODE, hvac_mode=HVACMode.HEAT)
+    assert entry.runtime_data.profile.hvac_mode == "cool"
+    await climate_call(hass, SERVICE_TURN_OFF)
+    assert hass.states.get(CLIMATE).state == HVACMode.OFF
+    await climate_call(hass, SERVICE_SET_HVAC_MODE, hvac_mode=HVACMode.HEAT)
+    assert hass.states.get(CLIMATE).state == HVACMode.HEAT
+    await set_holiday(hass, False)
+    assert hass.states.get(CLIMATE).state == HVACMode.COOL
+
+
+async def test_holiday_mode_leaves_off_alone(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """A profile that is off stays off."""
+    await climate_call(hass, SERVICE_TURN_OFF)
+    await set_holiday(hass, True)
+    assert hass.states.get(CLIMATE).state == HVACMode.OFF
+    await set_holiday(hass, False)
+    assert hass.states.get(CLIMATE).state == HVACMode.OFF
+
+
+async def test_holiday_mode_survives_a_reload(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """The switch and its minimum are stored."""
+    await set_holiday(hass, True)
+    await set_number(hass, HOLIDAY_TEMP, 15)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(HOLIDAY).state == "on"
+    assert hass.states.get(CLIMATE).attributes[ATTR_TEMPERATURE] == 15.0

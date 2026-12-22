@@ -14,12 +14,14 @@ from .const import (
     DEFAULT_DAY_START,
     DEFAULT_DAY_TEMP,
     DEFAULT_DAY_TEMP_HIGH,
+    DEFAULT_HOLIDAY_TEMP,
     DEFAULT_HVAC_MODE,
     DEFAULT_MORNING_DURATION,
     DEFAULT_NIGHT_START,
     DEFAULT_NIGHT_TEMP,
     DEFAULT_NIGHT_TEMP_HIGH,
     DOMAIN,
+    HVAC_MODE_HEAT,
     HVAC_MODE_OFF,
     HVAC_MODES,
     LEGACY_HVAC_MODES,
@@ -123,6 +125,10 @@ class HeatingProfileData:
         self.hvac_mode: str = DEFAULT_HVAC_MODE
         # Mode restored by turn_on after the profile was switched off.
         self.last_active_mode: str = DEFAULT_HVAC_MODE
+        # Holiday mode: only heats, to holiday_temp around the clock. The
+        # settings above stay stored and apply again afterwards.
+        self.holiday: bool = False
+        self.holiday_temp: float = DEFAULT_HOLIDAY_TEMP
         # Manual day/night override, valid until the next scheduled switch.
         self.override_period: str | None = None
         self.override_until: datetime | None = None
@@ -156,6 +162,13 @@ class HeatingProfileData:
             mode != HVAC_MODE_OFF
         ):
             self.last_active_mode = mode
+        self.holiday = stored.get("holiday") is True
+        self.holiday_temp = min(
+            max(
+                _parse_float(stored.get("holiday_temp"), DEFAULT_HOLIDAY_TEMP), MIN_TEMP
+            ),
+            MAX_TEMP,
+        )
         until = stored.get("override_until")
         until = dt_util.parse_datetime(until) if isinstance(until, str) else None
         if stored.get("override_period") in (PERIOD_DAY, PERIOD_NIGHT) and until:
@@ -176,6 +189,8 @@ class HeatingProfileData:
             "night_start": self.night_start.isoformat(),
             "hvac_mode": self.hvac_mode,
             "last_active_mode": self.last_active_mode,
+            "holiday": self.holiday,
+            "holiday_temp": self.holiday_temp,
             "override_period": self.override_period,
             "override_until": (
                 self.override_until.isoformat() if self.override_until else None
@@ -268,8 +283,24 @@ class HeatingProfileData:
             return self.override_period
         return self.scheduled_period(now)
 
+    @property
+    def effective_mode(self) -> str:
+        """The mode that applies: the stored one, only heat in holiday mode.
+
+        Off stays off in holiday mode.
+        """
+        if self.holiday and self.hvac_mode != HVAC_MODE_OFF:
+            return HVAC_MODE_HEAT
+        return self.hvac_mode
+
     def target_range(self, now: datetime) -> tuple[float, float]:
-        """Return (minimum, maximum) of the effective period at `now`."""
+        """Return (minimum, maximum) that apply at `now`.
+
+        In holiday mode the maximum only tells when it is warm outside
+        compared to the room (nothing cools).
+        """
+        if self.holiday:
+            return self.holiday_temp, self.holiday_temp + MIN_RANGE
         return self.period_range(self.period(now))
 
     def period_range(self, period: str) -> tuple[float, float]:
@@ -346,7 +377,14 @@ class HeatingProfileData:
     def async_set_active_range(
         self, now: datetime, low: float | None = None, high: float | None = None
     ) -> None:
-        """Change minimum and/or maximum of the period that is active at `now`."""
+        """Change minimum and/or maximum of the period that is active at `now`.
+
+        In holiday mode that is the holiday minimum (there is no maximum).
+        """
+        if self.holiday:
+            if low is not None:
+                self.async_update(holiday_temp=low)
+            return
         low_key, high_key = RANGE_KEYS[self.period(now)]
         changes = {low_key: low, high_key: high}
         self.async_update(**{k: v for k, v in changes.items() if v is not None})

@@ -782,8 +782,31 @@ class ClimateController:
                     break
         self._notify()
 
+    @property
+    def _idle_mode(self) -> str:
+        """AC mode while neither heating nor cooling: off in holiday mode (no
+        fan for an empty home), else the one from the options."""
+        if self.profile.holiday:
+            return HVAC_MODE_OFF
+        return self.settings[CONF_IDLE_HVAC_MODE]
+
+    @property
+    def _idle_label(self) -> str:
+        """The idle mode for texts."""
+        mode = self._idle_mode
+        return "AC off" if mode == HVAC_MODE_OFF else mode.replace("_", " ")
+
+    @property
+    def _rests_neutral(self) -> bool:
+        """The anti short cycle rests in the idle mode, not at a rest setpoint
+        (which may be above the holiday minimum)."""
+        return self.profile.holiday or self.settings[CONF_CYCLE_REST_FAN]
+
     def _effective_range(self, now_dt: datetime) -> tuple[float, float, str | None]:
         """Range of the current period, or of the next one within look-ahead."""
+        if self.profile.holiday:  # the same around the clock
+            low, high = self.profile.target_range(now_dt)
+            return low, high, None
         period = self.profile.period(now_dt)
         low, high = self.profile.period_range(period)
         look = self.settings[CONF_LOOK_AHEAD] * 60
@@ -880,7 +903,7 @@ class ClimateController:
         situation = Situation(
             now=now,
             mode=st.mode,
-            profile_mode=self.profile.hvac_mode,
+            profile_mode=self.profile.effective_mode,
             period_low=low,
             period_high=high,
             room=room,
@@ -897,6 +920,7 @@ class ClimateController:
             resume_side=st.resume_side,
             resume_from=st.resume_from,
             user_change=self._user_change(now),
+            holiday=self.profile.holiday,
             air=air,
         )
         d = decide(situation, s)
@@ -952,22 +976,16 @@ class ClimateController:
                 setpoint = self._setpoint(target + st.offset_heat, attrs)
             else:
                 setpoint = self._setpoint(target - st.offset_cool, attrs)
-            if (
-                st.anti_short_cycle
-                and st.phase == PHASE_REST
-                and s[CONF_CYCLE_REST_FAN]
-            ):
+            if st.anti_short_cycle and st.phase == PHASE_REST and self._rests_neutral:
                 # Some ACs heat (cool) at any setpoint in heat (cool) mode,
                 # e.g. with a built-in heating compensation: rest in the
                 # neutral mode so the compressor surely stays off.
                 setpoint = None
-                want = self._ac_tuple(
-                    s[CONF_IDLE_HVAC_MODE], None, s[CONF_STANDBY_FAN_MODE]
-                )
+                want = self._ac_tuple(self._idle_mode, None, s[CONF_STANDBY_FAN_MODE])
             else:
                 want = self._ac_tuple("heat" if heating else "cool", setpoint, fan)
         else:
-            want = self._ac_tuple(s[CONF_IDLE_HVAC_MODE], None, s[CONF_IDLE_FAN_MODE])
+            want = self._ac_tuple(self._idle_mode, None, s[CONF_IDLE_FAN_MODE])
         if target is None or self.profile.hvac_mode == HVAC_MODE_OFF:
             st.standby_fan = False
             self._reset_cycle()
@@ -1010,9 +1028,9 @@ class ClimateController:
             and st.anti_short_cycle
             and st.phase == PHASE_REST
             and st.phase_since is not None
-            and s[CONF_CYCLE_REST_FAN]
+            and self._rests_neutral
         ):
-            # The AC was in fan only already: going back to this mode is no
+            # The AC was in fan only (or off) already: going back to this mode is no
             # mode change for it, only the end of the rest.
             st.resume_side = st.mode
             st.resume_from = st.phase_since + s[CONF_CYCLE_MIN_REST] * 60
@@ -1139,7 +1157,11 @@ class ClimateController:
         """Right after heat/cool, the neutral mode (also a fan-only rest)
         first gets the transition fan for a while, then its own fan."""
         st, s = self.state, self.settings
-        if want["mode"] != s[CONF_IDLE_HVAC_MODE] or s[CONF_TRANSITION_TIME] <= 0:
+        if (
+            want["mode"] != s[CONF_IDLE_HVAC_MODE]
+            or s[CONF_TRANSITION_TIME] <= 0
+            or self.profile.holiday  # off right away
+        ):
             st.transition_until = None
             return want
         last = st.last_command
@@ -1359,12 +1381,8 @@ class ClimateController:
             until = st.phase_since + s[CONF_CYCLE_MIN_RUN] * 60
             extra = "at least until"
         else:
-            how = s[CONF_IDLE_HVAC_MODE].replace("_", " ")
-            text = (
-                f"resting with {how}, runs again at {_t(start)} °C"
-                if s[CONF_CYCLE_REST_FAN]
-                else f"resting, runs again at {_t(start)} °C"
-            )
+            how = f" with {self._idle_label}" if self._rests_neutral else ""
+            text = f"resting{how}, runs again at {_t(start)} °C"
             if air:
                 side = "below" if heating else "above"
                 text += f" or air {side} {_t(air_start)} °C"
@@ -1391,12 +1409,14 @@ class ClimateController:
         st, s = self.state, self.settings
         # Outside warmth is measured from the maximum, cool air from the minimum.
         period_low, period_high = period
-        idle_label = s[CONF_IDLE_HVAC_MODE].replace("_", " ")
+        idle_label = self._idle_label
         note = f" ({ahead})" if ahead else ""
         waiting_until: datetime | None = None
 
         if self.profile.hvac_mode == HVAC_MODE_OFF:
             state, status = STATE_OFF, "Profile off – AC off"
+            if self.profile.holiday:
+                status += ", not heating in holiday mode either"
         elif room is None:
             state = CONTROL_UNAVAILABLE
             status = f"Room sensor unavailable – {idle_label}"
@@ -1482,8 +1502,12 @@ class ClimateController:
         elif d.mode == MODE_COOL and d.air_cool and room is not None:
             status += f" – air {_t(self._air)} °C still above the maximum"
 
+        if self.profile.holiday and state != STATE_OFF:
+            status = f"Holiday: {status[0].lower()}{status[1:]}"
+
         attributes = {
             "mode": d.mode,
+            "holiday": self.profile.holiday,
             "room": None if room is None else round(room, 2),
             "air": _round_or_none(self._air_measured, 2),
             "present": self._present(),

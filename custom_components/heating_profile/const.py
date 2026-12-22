@@ -31,6 +31,9 @@ DEFAULT_NIGHT_START = time(22, 0)
 DEFAULT_MORNING_DURATION = 0
 MAX_MORNING_DURATION = 240
 MORNING_DURATION_STEP = 5
+# Holiday mode: one minimum around the clock, never cooling. It lies on top of
+# the stored profile, which comes back unchanged when it is switched off.
+DEFAULT_HOLIDAY_TEMP = 16.0
 
 PERIOD_DAY = "day"
 PERIOD_NIGHT = "night"
@@ -58,6 +61,8 @@ ATTR_MORNING_TEMPERATURE_HIGH = "morning_temperature_high"
 ATTR_MORNING_DURATION = "morning_duration"
 ATTR_DAY_START = "day_start"
 ATTR_NIGHT_START = "night_start"
+ATTR_HOLIDAY = "holiday"
+ATTR_HOLIDAY_TEMPERATURE = "holiday_temperature"
 
 CARD_FILENAME = "heating-profile-card.js"
 CARD_URL = f"/{DOMAIN}/{CARD_FILENAME}"

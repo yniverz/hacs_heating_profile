@@ -37,6 +37,9 @@ const PERIODS = {
   night: { icon: "mdi:weather-night", label: "Night", low: "night_temp", high: "night_temp_high", start: "night_start" },
 };
 
+// Holiday mode replaces all periods: only a minimum, around the clock.
+const HOLIDAY = { icon: "mdi:bag-suitcase", label: "Holiday", low: "holiday_temp" };
+
 // Attribute -> field of heating_profile.set_profile
 const FIELDS = {
   day_temp: "day_temperature",
@@ -45,16 +48,23 @@ const FIELDS = {
   night_temp_high: "night_temperature_high",
   morning_temp: "morning_temperature",
   morning_temp_high: "morning_temperature_high",
+  holiday_temp: "holiday_temperature",
 };
 
 const MAX_MORNING_MINUTES = 240;
 const MORNING_STEP_MINUTES = 5;
 
 // Which end of the range the dial and the single target follow per mode.
-function activeEnds(mode) {
+function activeEnds(mode, holiday) {
+  if (holiday) return ["low"];
   if (mode === "heat") return ["low"];
   if (mode === "cool") return ["high"];
   return ["low", "high"];
+}
+
+function activeInfo(attrs) {
+  if (attrs.holiday) return HOLIDAY;
+  return PERIODS[attrs.period || attrs.preset_mode] || PERIODS.day;
 }
 
 // Dial geometry: a 270° arc opening at the bottom.
@@ -90,13 +100,18 @@ function hhmm(value) {
 
 const STYLE = `
   :host { display: block; }
+  [hidden] { display: none !important; }
   ha-card { padding: 16px; box-sizing: border-box; height: 100%; }
   button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; padding: 0; }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .actions { display: flex; align-items: center; gap: 4px; flex: none; }
   .title { font-size: 1.25rem; font-weight: 500; line-height: 1.4; color: var(--primary-text-color);
            text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .more { color: var(--secondary-text-color); display: flex; padding: 4px; border-radius: 50%; }
+  .holiday { color: var(--secondary-text-color); display: flex; padding: 6px; border-radius: 50%; }
+  .holiday ha-icon { --mdc-icon-size: 20px; }
+  .holiday.active { color: #fff; background: var(--state-climate-heat-color, #ff8100); }
   .dial-wrap { position: relative; width: 100%; max-width: 260px; margin: 4px auto 0; }
   svg { display: block; width: 100%; height: auto; }
   .track { fill: none; stroke: var(--divider-color, rgba(127,127,127,.25)); stroke-width: 12; stroke-linecap: round; }
@@ -112,6 +127,7 @@ const STYLE = `
   .period { display: flex; align-items: center; gap: 4px; margin-top: 8px; padding: 4px 10px;
             border-radius: 16px; background: var(--secondary-background-color, rgba(127,127,127,.12));
             color: var(--primary-text-color); font-size: .9rem; }
+  .period:disabled { cursor: default; }
   .period ha-icon { --mdc-icon-size: 18px; color: var(--mode-color); }
   .until { margin-top: 6px; font-size: .8rem; color: var(--secondary-text-color); min-height: 1em; }
   .dial-buttons { position: absolute; left: 0; right: 0; bottom: 4%; display: flex; justify-content: center; gap: 56px; }
@@ -133,6 +149,8 @@ const STYLE = `
   .starts { display: flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--secondary-text-color); }
   input[type=number] { width: 3.6em; }
   .row.off .limits { opacity: .45; }
+  .rows.paused { opacity: .45; }
+  .rows.paused .limits, .rows.paused .limit { opacity: 1; }
   input[type=time], input[type=number] { font: inherit; color: var(--primary-text-color); background: transparent;
                      border: 1px solid var(--divider-color, rgba(127,127,127,.3)); border-radius: 6px; padding: 2px 4px; }
   .limits { display: flex; flex-direction: column; gap: 2px; flex: none; margin-left: auto; }
@@ -199,7 +217,10 @@ class HeatingProfileCard extends HTMLElement {
       <ha-card>
         <div class="header">
           <button class="title"></button>
-          <button class="more" aria-label="More info"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+          <div class="actions">
+            <button class="holiday" title="Holiday mode" aria-label="Holiday mode"><ha-icon icon="${HOLIDAY.icon}"></ha-icon></button>
+            <button class="more" aria-label="More info"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+          </div>
         </div>
         <div class="warning" hidden></div>
         <div class="body">
@@ -270,6 +291,10 @@ class HeatingProfileCard extends HTMLElement {
 
     root.querySelector(".title").addEventListener("click", () => this._moreInfo());
     root.querySelector(".more").addEventListener("click", () => this._moreInfo());
+    root.querySelector(".holiday").addEventListener("click", () => {
+      const stateObj = this._stateObj;
+      if (stateObj) this._callProfile({ holiday: !stateObj.attributes.holiday });
+    });
     root.querySelector(".period").addEventListener("click", () => this._togglePeriod());
     root.querySelectorAll("[data-dial]").forEach((btn) =>
       btn.addEventListener("click", () => this._stepActive(Number(btn.dataset.dial)))
@@ -321,6 +346,7 @@ class HeatingProfileCard extends HTMLElement {
       warning.textContent = stateObj ? "Entity is unavailable" : `Entity not found: ${this._config.entity}`;
       warning.hidden = false;
       body.hidden = true;
+      root.querySelector(".holiday").hidden = true;
       return;
     }
     warning.hidden = true;
@@ -329,11 +355,12 @@ class HeatingProfileCard extends HTMLElement {
     const a = stateObj.attributes;
     const mode = stateObj.state;
     const period = a.period || a.preset_mode || "day";
-    const periodInfo = PERIODS[period] || PERIODS.day;
+    const holiday = Boolean(a.holiday);
+    const periodInfo = activeInfo(a);
     const { min, max } = this._limits(a);
     const low = this._value(periodInfo.low, a);
     const high = this._value(periodInfo.high, a);
-    const ends = activeEnds(mode);
+    const ends = activeEnds(mode, holiday);
     const isRange = ends.length === 2;
     const card = root.querySelector("ha-card");
 
@@ -367,22 +394,32 @@ class HeatingProfileCard extends HTMLElement {
     const periodBtn = root.querySelector(".period");
     periodBtn.querySelector("ha-icon").setAttribute("icon", periodInfo.icon);
     periodBtn.querySelector("span").textContent = periodInfo.label;
+    periodBtn.disabled = holiday;
+    periodBtn.setAttribute("aria-label", holiday ? "Holiday mode is on" : "Switch day/night");
     const until = hhmm(a.next_switch);
     root.querySelector(".until").textContent =
-      mode === "off" ? "Off" : until ? `${a.override ? "Manual until" : "until"} ${until}` : "";
+      mode === "off" ? "Off" : holiday ? "until switched off" : until ? `${a.override ? "Manual until" : "until"} ${until}` : "";
 
-    // Modes
+    const holidayBtn = root.querySelector(".holiday");
+    holidayBtn.hidden = a.holiday === undefined;
+    holidayBtn.classList.toggle("active", holiday);
+    holidayBtn.setAttribute("aria-pressed", String(holiday));
+
+    // Modes; holiday mode never cools: only heat and off.
     root.querySelectorAll(".mode").forEach((btn) => {
       const active = btn.dataset.mode === mode;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", String(active));
+      btn.hidden = holiday && !["heat", "off"].includes(btn.dataset.mode);
     });
 
     // Day/morning/night rows; the end of the range the mode does not use is
-    // dimmed, the morning's whole range while it is off (0 minutes).
+    // dimmed, the morning's whole range while it is off (0 minutes). In
+    // holiday mode all rows are dimmed: they apply again afterwards.
+    root.querySelector(".rows").classList.toggle("paused", holiday);
     root.querySelectorAll(".row").forEach((row) => {
       const info = PERIODS[row.dataset.period];
-      row.classList.toggle("active", row.dataset.period === period);
+      row.classList.toggle("active", !holiday && row.dataset.period === period);
       row.querySelectorAll(".limit").forEach((limit) => {
         const attr = info[limit.dataset.end];
         const value = this._value(attr, a);
@@ -433,11 +470,11 @@ class HeatingProfileCard extends HTMLElement {
     const stateObj = this._stateObj;
     if (!stateObj) return;
     const a = stateObj.attributes;
-    const info = PERIODS[a.period || a.preset_mode] || PERIODS.day;
+    const info = activeInfo(a);
     const step = this._limits(a).step;
     // Heat moves the minimum, cool the maximum, heat_cool and off the range.
     const changes = {};
-    for (const end of activeEnds(stateObj.state)) {
+    for (const end of activeEnds(stateObj.state, a.holiday)) {
       const attr = info[end];
       changes[attr] = this._clamp(Number(this._value(attr, a)) + dir * step, a);
     }
@@ -468,7 +505,7 @@ class HeatingProfileCard extends HTMLElement {
 
   _togglePeriod() {
     const stateObj = this._stateObj;
-    if (!stateObj) return;
+    if (!stateObj || stateObj.attributes.holiday) return;
     const period = stateObj.attributes.period || stateObj.attributes.preset_mode;
     this._hass.callService("climate", "set_preset_mode", {
       entity_id: this._config.entity,

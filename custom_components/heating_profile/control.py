@@ -202,6 +202,9 @@ class Situation:
     # The user just changed the profile: no switch gap and no waiting for
     # free warmth/cooling.
     user_change: bool = False
+    # Holiday mode is on: right after the user changed something (e.g. switched
+    # it on), a room that is warm enough ends heat mode at once.
+    holiday: bool = False
     # Second sensor (e.g. the air temperature), averaged; None: not set or
     # unavailable. Outside the range it also starts a mode, and holds it.
     air: float | None = None
@@ -331,6 +334,15 @@ def decide(s: Situation, settings: dict) -> Decision:
             d.mode = MODE_NEUTRAL
         elif hard_warm:
             d.mode, d.reason = MODE_COOL, "hard"
+        elif (
+            s.holiday
+            and s.user_change
+            and d.target_heat is not None
+            and room >= d.target_heat
+            and not d.air_heat
+        ):
+            # Don't idle in heat mode for hours on the old period's warmth.
+            d.mode = MODE_NEUTRAL
         elif (
             settings[CONF_EARLY_EXIT]
             and elapsed(gap)

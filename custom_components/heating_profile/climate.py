@@ -21,6 +21,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.entity import EntityDescription
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -37,6 +38,8 @@ from .const import (
     ATTR_DAY_START,
     ATTR_DAY_TEMPERATURE,
     ATTR_DAY_TEMPERATURE_HIGH,
+    ATTR_HOLIDAY,
+    ATTR_HOLIDAY_TEMPERATURE,
     ATTR_MORNING_DURATION,
     ATTR_MORNING_TEMPERATURE,
     ATTR_MORNING_TEMPERATURE_HIGH,
@@ -72,6 +75,8 @@ SET_PROFILE_SCHEMA: dict[vol.Marker, Any] = {
     ),
     vol.Optional(ATTR_DAY_START): cv.time,
     vol.Optional(ATTR_NIGHT_START): cv.time,
+    vol.Optional(ATTR_HOLIDAY): cv.boolean,
+    vol.Optional(ATTR_HOLIDAY_TEMPERATURE): _TEMPERATURE,
 }
 
 
@@ -166,13 +171,20 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode:
-        """Return the stored mode."""
-        return HVACMode(self._data.hvac_mode)
+        """Return the mode that applies (only heat or off in holiday mode)."""
+        return HVACMode(self._data.effective_mode)
+
+    @property
+    def hvac_modes(self) -> list[HVACMode]:
+        """Holiday mode never cools: only heat and off."""
+        if self._data.holiday:
+            return [HVACMode.HEAT, HVACMode.OFF]
+        return self._attr_hvac_modes
 
     @property
     def target_temperature(self) -> float | None:
         """Return the target of the active period: minimum, or maximum when cooling."""
-        mode = self._data.hvac_mode
+        mode = self._data.effective_mode
         if mode in (HVAC_MODE_HEAT_COOL, HVAC_MODE_OFF):
             return None
         low, high = self._data.target_range(dt_util.utcnow())
@@ -181,14 +193,14 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
     @property
     def target_temperature_low(self) -> float | None:
         """Return the minimum of the active period in heat_cool mode."""
-        if self._data.hvac_mode != HVAC_MODE_HEAT_COOL:
+        if self._data.effective_mode != HVAC_MODE_HEAT_COOL:
             return None
         return self._data.target_range(dt_util.utcnow())[0]
 
     @property
     def target_temperature_high(self) -> float | None:
         """Return the maximum of the active period in heat_cool mode."""
-        if self._data.hvac_mode != HVAC_MODE_HEAT_COOL:
+        if self._data.effective_mode != HVAC_MODE_HEAT_COOL:
             return None
         return self._data.target_range(dt_util.utcnow())[1]
 
@@ -214,6 +226,8 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
             "morning_duration": data.morning_duration,
             "day_start": data.day_start.isoformat(),
             "night_start": data.night_start.isoformat(),
+            "holiday": data.holiday,
+            "holiday_temp": data.holiday_temp,
             "override": data.override_active(now),
             "next_switch": dt_util.as_local(
                 data.override_until
@@ -226,7 +240,8 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
         """Change the range of the active period (and optionally the mode).
 
         A single temperature sets the minimum (heat, off), the maximum (cool)
-        or moves the whole range so it is centered on it (heat_cool).
+        or moves the whole range so it is centered on it (heat_cool). In
+        holiday mode it sets the holiday minimum.
         """
         if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
             await self.async_set_hvac_mode(mode)
@@ -234,7 +249,7 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
         low = kwargs.get(ATTR_TARGET_TEMP_LOW)
         high = kwargs.get(ATTR_TARGET_TEMP_HIGH)
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
-            mode = self._data.hvac_mode
+            mode = self._data.effective_mode
             if mode == HVAC_MODE_COOL:
                 high = temperature
             elif mode == HVAC_MODE_HEAT_COOL:
@@ -249,7 +264,19 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
             self._data.async_set_active_range(now, low, high)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Store the mode."""
+        """Store the mode.
+
+        In holiday mode only off and on (heat): the stored mode is kept for
+        afterwards.
+        """
+        if self._data.holiday and hvac_mode != HVACMode.OFF:
+            if hvac_mode != HVACMode.HEAT:
+                raise ServiceValidationError(
+                    f"Holiday mode only heats: {hvac_mode} is not available"
+                )
+            if self._data.hvac_mode == HVAC_MODE_OFF:
+                await self.async_turn_on()
+            return
         self._data.async_update(hvac_mode=str(hvac_mode))
 
     async def async_turn_on(self) -> None:
@@ -278,6 +305,8 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
         morning_duration: int | None = None,
         day_start: time | None = None,
         night_start: time | None = None,
+        holiday: bool | None = None,
+        holiday_temperature: float | None = None,
     ) -> None:
         """Change any of the stored settings at once."""
         changes: dict[str, Any] = {
@@ -290,6 +319,8 @@ class HeatingProfileClimate(HeatingProfileEntity, ClimateEntity):
             "morning_duration": morning_duration,
             "day_start": day_start,
             "night_start": night_start,
+            "holiday": holiday,
+            "holiday_temp": holiday_temperature,
         }
         changes = {key: value for key, value in changes.items() if value is not None}
         if changes:

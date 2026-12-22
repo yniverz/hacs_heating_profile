@@ -1,4 +1,4 @@
-"""Day/night/morning minimum and maximum temperature settings."""
+"""Day/night/morning ranges, holiday minimum and other settings."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ DESCRIPTIONS = (
     NumberEntityDescription(
         key="morning_temp_high", translation_key="morning_temperature_high"
     ),
+    NumberEntityDescription(key="holiday_temp", translation_key="holiday_temperature"),
 )
 
 MORNING_DURATION = NumberEntityDescription(

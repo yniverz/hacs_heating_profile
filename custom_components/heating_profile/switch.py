@@ -1,4 +1,4 @@
-"""Switches of the climate control: on/off and anti short cycle."""
+"""Holiday mode and the climate control's switches (on/off, anti short cycle)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import HeatingProfileConfigEntry
-from .entity import ControlEntity
+from .entity import ControlEntity, HeatingProfileEntity
 
+HOLIDAY = SwitchEntityDescription(key="holiday", translation_key="holiday")
 DESCRIPTION = SwitchEntityDescription(key="control", translation_key="control")
 ANTI_SHORT_CYCLE = SwitchEntityDescription(
     key="anti_short_cycle", translation_key="anti_short_cycle"
@@ -22,14 +23,35 @@ async def async_setup_entry(
     entry: HeatingProfileConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the switches if the profile controls an AC."""
+    """Set up holiday mode, and the control's switches if there is an AC."""
+    entities: list[SwitchEntity] = [HolidaySwitch(entry, HOLIDAY)]
     if entry.runtime_data.controller is not None:
-        async_add_entities(
-            [
-                ControlSwitch(entry, DESCRIPTION),
-                AntiShortCycleSwitch(entry, ANTI_SHORT_CYCLE),
-            ]
-        )
+        entities += [
+            ControlSwitch(entry, DESCRIPTION),
+            AntiShortCycleSwitch(entry, ANTI_SHORT_CYCLE),
+        ]
+    async_add_entities(entities)
+
+
+class HolidaySwitch(HeatingProfileEntity, SwitchEntity):
+    """On: only heat, to the holiday minimum around the clock.
+
+    The profile's own temperatures, times and mode stay stored and apply
+    again when it is switched off.
+    """
+
+    @property
+    def is_on(self) -> bool:
+        """Return True in holiday mode."""
+        return self._data.holiday
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Start holiday mode."""
+        self._data.async_update(holiday=True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Back to the profile."""
+        self._data.async_update(holiday=False)
 
 
 class ControlSwitch(ControlEntity, SwitchEntity):
